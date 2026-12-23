@@ -244,9 +244,34 @@ pub fn delete_recycle(h: *mut c_void, from: &PathBuf, job: std::sync::Arc<crate:
     }
 }
 
+// Skip just the extension confirmation. A conflict or access error still goes to IFileOperation.
+fn change_extension(from: &Path, new: &str) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+    let name = Path::new(new);
+    if name.file_name() != Some(name.as_os_str()) || new.contains(':') || new.ends_with(['.', ' '])
+        || from.extension() == name.extension() || !from.is_file() { return false; }
+    unsafe { MoveFileW(wide(&from.to_path_buf()).as_ptr(), wide(&from.with_file_name(new)).as_ptr()) != 0 }
+}
+
+#[test]
+fn port_rename_collision() {
+    let dir = std::env::temp_dir().join(format!("wr-ext-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "first").unwrap();
+    std::fs::write(dir.join("a.md"), "other").unwrap();
+    assert!(!change_extension(&file, "a.md"));
+    assert!(!change_extension(&file, "../a.rs"));
+    assert!(change_extension(&file, "a.rs"));
+    assert_eq!(std::fs::read_to_string(dir.join("a.rs")).unwrap(), "first");
+    assert_eq!(std::fs::read_to_string(dir.join("a.md")).unwrap(), "other");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Rename through the shell: a file in use gets its "Try again" box and a taken name is asked about (#385).
 /// Like `fileop`, not while ST is borrowed.
 pub fn rename(h: *mut c_void, from: &PathBuf, new: &str) -> Outcome {
+    if winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "SkipExtensionWarning").unwrap_or(0) != 0 && change_extension(from, new) { return Outcome::Done; }
     unsafe {
         let run = || -> Result<IFileOperation> {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
