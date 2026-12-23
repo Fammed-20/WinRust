@@ -37,7 +37,7 @@ pub(super) fn sort_by<T, K: Ord>(v: &mut [T], asc: bool, key: impl Fn(&T) -> K) 
 /// With `grouped` the rows are then ordered by date bucket, so each date heading is followed by its files.
 pub(super) fn sort_rows(rows: &mut [Row], col: usize, asc: bool, grouped: bool) {
     fn key(r: &Row) -> &str { r.name.rsplit('\\').next().unwrap_or("") }
-    let mixed = !desk() && mixed_marker().exists();
+    let mixed = !desk() && (mixed_marker().exists() || (col == 3 && winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "MixedBySize").unwrap_or(0) != 0));
     // by name first: each later sort keeps the order of the rows that are equal for it
     sort_by(rows, asc || (1..=3).contains(&col), |r| name_key(key(r)));
     match col {
@@ -274,4 +274,3 @@ pub(super) fn sort_and_regroup(st: &mut State, col: usize, asc: bool) -> usize {
     st.rows.iter_mut().for_each(|r| r.thumb = -2);
     st.rows.len()
 }
-
