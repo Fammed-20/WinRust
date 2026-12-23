@@ -16,6 +16,10 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             WIN_ALONE.store(false, Relaxed); // Win+something: letting Win go must not open Start
             return 1;
         }
+        if k.vkCode == VK_F1 as u32 && w == WM_KEYDOWN as usize && HELP_ENABLED.load(Relaxed) && BLOCK_F1.load(Relaxed)
+            && [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter().all(|&v| GetAsyncKeyState(v as i32) >= 0) {
+            return 1;
+        }
         // Auto-repeat must not flash a second state. The two locks are independent.
         if matches!(k.vkCode as u16, VK_CAPITAL | VK_NUMLOCK) {
             static CAPS: AtomicBool = AtomicBool::new(false);

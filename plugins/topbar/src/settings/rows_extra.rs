@@ -36,6 +36,11 @@ pub(super) unsafe fn windows_rows() -> Vec<Row> {
         tile_windows();
     })
     .hint(i18n::shortcuts::get(i18n::shortcuts::Action::BarTile).display()),
+    toggle(t!("Блокировать одиночную F1 в Проводнике и архиваторах", "Block F1 in Explorer, Notepad and archive apps"), winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "BlockF1").unwrap_or(0) != 0, || {
+        let on = winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "BlockF1").unwrap_or(0) != 0;
+        let _ = i18n::reg::set_dword(r"HKCU\Software\WinRust\Enhancements", "BlockF1", u32::from(!on));
+        crate::run::sync_help();
+    }),
     Row::new(t!("Горячие клавиши…", "Keyboard shortcuts…", ja: "キーボード ショートカット…", pt: "Atalhos de teclado…", zh: "快捷键设置…", tw: "鍵盤快速鍵…", uk: "Сполучення клавіш…"), Kind::Action, |_| {
         let _ = i18n::shortcuts::open_tool(None);
     })
@@ -180,6 +185,8 @@ pub(super) unsafe fn reset_rows() -> Vec<Row> {
     Row {
         confirm: true,
         ..Row::new(t!("Сбросить всё по умолчанию", "Reset everything to defaults", ja: "すべて初期設定に戻す", pt: "Restaurar tudo ao padrão", zh: "将所有设置恢复默认", es: "Restablecer todo a los valores predeterminados", de: "Alles auf Standard zurücksetzen", fr: "Tout réinitialiser aux valeurs par défaut", tr: "Her şeyi varsayılana sıfırla", tw: "將所有設定重設為預設值", ko: "모든 설정을 기본값으로 초기화", uk: "Скинути все до типових"), Kind::Danger, |_| {
+            let _ = i18n::reg::delete_value(r"HKCU\Software\WinRust\Enhancements", "BlockF1");
+            crate::run::sync_help();
             i18n::style::reset_all();
             crate::OPTS.iter().for_each(|o| crate::set_opt(o.0, 0));
             crate::barmon::set_chosen("");
