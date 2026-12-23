@@ -242,3 +242,24 @@ pub(super) unsafe fn group_title(members: &[(HWND, RECT)]) -> String {
     }
 }
 
+
+thread_local! {
+    pub(super) static DRAG_CARD: Cell<Option<(HWND, i32, i32)>> = const { Cell::new(None) };
+}
+
+pub(super) fn move_card(cards: &mut Vec<PreviewCard>, source: HWND, to: usize) -> bool {
+    let Some(from) = cards.iter().position(|c| c.window_hwnd() == Some(source)) else { return false };
+    if from == to || cards.get(to).and_then(PreviewCard::window_hwnd).is_none() { return false; }
+    let card = cards.remove(from);
+    cards.insert(to, card);
+    true
+}
+
+#[test]
+fn port_move_cards() {
+    let mut cards = vec![PreviewCard::Group { members: vec![], work: RECT::default(), focus: null_mut() }];
+    cards.extend((1..=3).map(|w| PreviewCard::Window(w as HWND)));
+    assert!(!move_card(&mut cards, 1 as HWND, 0));
+    assert!(move_card(&mut cards, 1 as HWND, 3));
+    assert_eq!(cards.iter().filter_map(PreviewCard::window_hwnd).collect::<Vec<_>>(), [2 as HWND, 3 as HWND, 1 as HWND]);
+}

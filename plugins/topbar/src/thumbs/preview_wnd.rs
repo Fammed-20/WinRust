@@ -91,7 +91,10 @@ pub(crate) fn preview_of() -> i32 {
     PV_BTN.get()
 }
 
+use super::preview_state::{DRAG_CARD, move_card};
+
 pub(crate) unsafe fn hide_preview() {
+    if DRAG_CARD.take().is_some() && GetCapture() == PVWND.get() { ReleaseCapture(); }
     let pv = PVWND.get();
     if !pv.is_null() && IsWindowVisible(pv) != 0 {
         KillTimer(pv, 1);
@@ -131,6 +134,22 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
                 InvalidateRect(hwnd, null(), 0);
             }
         }
+        WM_LBUTTONDOWN => {
+            if i18n::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "DragPreviews") != Some(1) { return 0; }
+            let source = PV.with_borrow(|p| {
+                let k = card_at(&p.rects, x, y)?;
+                if close_hot(hwnd, &p.rects[k]) || (p.media[k] && media_hit(&p.rects[k], x, y).is_some()) { return None; }
+                p.cards[k].window_hwnd()
+            });
+            if let Some(w) = source {
+                SetCapture(hwnd);
+                DRAG_CARD.set(Some((w, x, y)));
+            }
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            DRAG_CARD.set(None);
+            if msg == WM_CANCELMODE && GetCapture() == hwnd { ReleaseCapture(); }
+        }
         WM_MOUSEMOVE => {
             let changed = PV.with_borrow_mut(|p| {
                 let k = card_at(&p.rects, x, y);
@@ -147,6 +166,17 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             }
         }
         WM_LBUTTONUP | WM_MBUTTONUP => {
+            if let Some((source, sx, sy)) = DRAG_CARD.take() {
+                if GetCapture() == hwnd { ReleaseCapture(); }
+                if msg == WM_LBUTTONUP && ((sx - x).abs() >= sc(4) || (sy - y).abs() >= sc(4)) {
+                    let (mut cards, cx, to) = PV.with_borrow(|p| (p.cards.clone(), p.cx, card_at(&p.rects, x, y)));
+                    if to.is_some_and(|k| move_card(&mut cards, source, k)) {
+                        crate::buttons::order_previews(&cards.iter().filter_map(PreviewCard::window_hwnd).collect::<Vec<_>>());
+                        layout_cards(hwnd, cards, cx);
+                    }
+                    return 0;
+                }
+            }
             if msg == WM_LBUTTONUP && PV_HOLD.get() == PreviewHold::WaitingRelease {
                 // a header click released over a card (e.g. top bar or multi-row grid) must not pick or close that window
                 PV_HOLD.set(PreviewHold::Hover);
@@ -231,6 +261,7 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             }
         }
         WM_TIMER if wp == 1 => {
+            if DRAG_CARD.get().is_some() && GetCapture() == hwnd { return 0; }
             let mut pt = POINT { x: 0, y: 0 };
             GetCursorPos(&mut pt);
             let mut wr: RECT = zeroed();

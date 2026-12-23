@@ -17,7 +17,7 @@ mod status;
 mod drag;
 mod layout;
 
-pub(crate) use build::{refresh_buttons, in_seen_order, mon_id, primary_n};
+pub(crate) use build::{refresh_buttons, in_seen_order, order_previews, mon_id, primary_n};
 #[cfg(test)]
 pub(crate) use build::by_monitor;
 pub(crate) use status::{refresh, refresh_windows, refresh_status};

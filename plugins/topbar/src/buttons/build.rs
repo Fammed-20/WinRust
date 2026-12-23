@@ -55,6 +55,23 @@ pub(super) fn note_seen(seen: &mut Vec<isize>, wins: &[isize]) {
     }
 }
 
+// Only permute this app's slots, leaving other programs alone.
+pub(crate) fn order_previews(wins: &[HWND]) {
+    SEEN.with_borrow_mut(|seen| {
+        let ids: Vec<_> = wins.iter().map(|w| *w as isize).collect();
+        let ordered: Vec<_> = ids.iter().filter(|w| seen.contains(w)).copied().collect();
+        for (slot, id) in seen.iter_mut().filter(|w| ids.contains(w)).zip(ordered) { *slot = id; }
+    });
+}
+
+#[test]
+fn port_preview_order_survives_refresh() {
+    SEEN.set(vec![1, 4, 2, 3]);
+    order_previews(&[3 as HWND, 1 as HWND, 2 as HWND]);
+    SEEN.with_borrow_mut(|s| note_seen(s, &[4, 1, 2, 3]));
+    assert_eq!(SEEN.take(), [3, 4, 1, 2]);
+}
+
 pub(crate) fn in_seen_order(wins: &mut [HWND]) {
     SEEN.with_borrow(|s| wins.sort_by_key(|&w| s.iter().position(|&x| x == w as isize)));
 }
