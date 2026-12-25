@@ -260,6 +260,12 @@ fn port_move_cards() {
     let mut cards = vec![PreviewCard::Group { members: vec![], work: RECT::default(), focus: null_mut() }];
     cards.extend((1..=3).map(|w| PreviewCard::Window(w as HWND)));
     assert!(!move_card(&mut cards, 1 as HWND, 0));
+    assert!(!move_card(&mut cards, 1 as HWND, 1));
+    assert!(!move_card(&mut cards, 1 as HWND, 99));
+    assert!(!move_card(&mut cards, 99 as HWND, 1));
     assert!(move_card(&mut cards, 1 as HWND, 3));
     assert_eq!(cards.iter().filter_map(PreviewCard::window_hwnd).collect::<Vec<_>>(), [2 as HWND, 3 as HWND, 1 as HWND]);
+    assert!(move_card(&mut cards, 1 as HWND, 1));
+    assert_eq!(cards[1].window_hwnd(), Some(1 as HWND));
+    assert!(cards[0].is_group());
 }

@@ -2,7 +2,7 @@
 
 use super::*;
 use super::preview_draw::{paint_pv, register_pv_cards, release_pv};
-use super::preview_state::{HoldInput, HoldStep, PV, PV_AWAY, PV_BTN, PV_GEN, PV_HOLD, PVWND, PreviewCard, PreviewHold, PvState, layout_pv_rects, media_flags, step_hold};
+use super::preview_state::{DRAG_CARD, move_card, HoldInput, HoldStep, PV, PV_AWAY, PV_BTN, PV_GEN, PV_HOLD, PVWND, PreviewCard, PreviewHold, PvState, layout_pv_rects, media_flags, step_hold};
 
 /// Shows the windows (and any snap groups containing them) of app button `btn` as live previews above it.
 /// False when it has no windows (the caller shows the tip).
@@ -91,8 +91,6 @@ pub(crate) fn preview_of() -> i32 {
     PV_BTN.get()
 }
 
-use super::preview_state::{DRAG_CARD, move_card};
-
 pub(crate) unsafe fn hide_preview() {
     if DRAG_CARD.take().is_some() && GetCapture() == PVWND.get() { ReleaseCapture(); }
     let pv = PVWND.get();
@@ -138,12 +136,13 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             if i18n::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "DragPreviews") != Some(1) { return 0; }
             let source = PV.with_borrow(|p| {
                 let k = card_at(&p.rects, x, y)?;
-                if close_hot(hwnd, &p.rects[k]) || (p.media[k] && media_hit(&p.rects[k], x, y).is_some()) { return None; }
-                p.cards[k].window_hwnd()
+                let rect = p.rects.get(k)?;
+                if close_hot(hwnd, rect) || (p.media.get(k).copied().unwrap_or(false) && media_hit(rect, x, y).is_some()) { return None; }
+                p.cards.get(k)?.window_hwnd()
             });
             if let Some(w) = source {
                 SetCapture(hwnd);
-                DRAG_CARD.set(Some((w, x, y)));
+                if GetCapture() == hwnd { DRAG_CARD.set(Some((w, x, y))); }
             }
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {
@@ -166,9 +165,9 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             }
         }
         WM_LBUTTONUP | WM_MBUTTONUP => {
-            if let Some((source, sx, sy)) = DRAG_CARD.take() {
+            if msg == WM_LBUTTONUP && let Some((source, sx, sy)) = DRAG_CARD.take() {
                 if GetCapture() == hwnd { ReleaseCapture(); }
-                if msg == WM_LBUTTONUP && ((sx - x).abs() >= sc(4) || (sy - y).abs() >= sc(4)) {
+                if (sx - x).abs() >= sc(4) || (sy - y).abs() >= sc(4) {
                     let (mut cards, cx, to) = PV.with_borrow(|p| (p.cards.clone(), p.cx, card_at(&p.rects, x, y)));
                     if to.is_some_and(|k| move_card(&mut cards, source, k)) {
                         crate::buttons::order_previews(&cards.iter().filter_map(PreviewCard::window_hwnd).collect::<Vec<_>>());
