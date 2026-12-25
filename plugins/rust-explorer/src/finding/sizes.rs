@@ -155,13 +155,14 @@ pub(crate) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max
                     match job {
                         Job::Root { flight, hw, dir, max_dirs } => {
                             if dir_size_era() != flight.era { continue; }
-                            if let Some(size) = indexed_size(&dir.join(&flight.name)) {
+                            let folder = dir.join(&flight.name);
+                            if let Some(size) = indexed_size(&folder) {
+                                if dir_size_era() != flight.era { continue; }
                                 post_size(flight.era, hw, &flight.name, flight.time, size);
                                 continue;
                             }
                             // Probing the volume can block. Keep it off the UI thread.
                             if jobs::seek_penalty(&dir) { continue; }
-                            let folder = dir.join(&flight.name);
                             if !walkable(&folder) { continue; }
                             let era = flight.era;
                             let (bytes, subs) = match scan_dir(&wide_path(&folder), &mut budget, &|| dir_size_era() != era) {
@@ -247,12 +248,17 @@ fn post_size(era: u32, hw: usize, name: &str, time: u64, bytes: u64) {
 
 fn indexed_size(path: &std::path::Path) -> Option<u64> {
     if winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "IndexSizes").unwrap_or(0) == 0 { return None; }
+    if !walkable(path) { return None; }
     lookup_size(path)
 }
 
 fn lookup_size(path: &std::path::Path) -> Option<u64> {
     let results = crate::everything::query(&format!("folder:wfn:\"{}\"", path.to_str()?), 1, true, 1)?;
-    if results.total != 1 { return None; }
+    matching_size(path, results)
+}
+
+fn matching_size(path: &std::path::Path, results: crate::everything::Results) -> Option<u64> {
+    if results.total != 1 || results.items.len() != 1 { return None; }
     let (found, size) = results.items.into_iter().next()?;
     if found != path { return None; }
     size
@@ -262,6 +268,17 @@ fn lookup_size(path: &std::path::Path) -> Option<u64> {
 mod index_tests {
     use super::*;
     use std::{env, fs, time::Duration};
+    #[test]
+    fn port_index_rejects_missing_ambiguous_and_unrelated_results() {
+        let path = std::path::Path::new(r"C:\target");
+        let check = |total, found: &str, size| matching_size(path, crate::everything::Results {
+            total, items: vec![(found.into(), size)],
+        });
+        assert_eq!(check(1, r"C:\target", Some(0)), Some(0));
+        assert_eq!(check(1, r"C:\target", None), None);
+        assert_eq!(check(2, r"C:\target", Some(11)), None);
+        assert_eq!(check(1, r"C:\other", Some(11)), None);
+    }
     #[test]
     #[ignore = "requires live Everything index"]
     fn port_live_index() {

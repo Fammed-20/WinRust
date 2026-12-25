@@ -82,14 +82,9 @@ pub(super) unsafe fn windows_rows() -> Vec<Row> {
     toggle(t!("«Завершить процесс» в меню значка", "End process in the app menu", ja: "アプリのメニューに「プロセスを終了」", pt: "Finalizar processo no menu do app", zh: "应用菜单中显示“结束进程”", es: "Finalizar proceso en el menú de la app", fr: "Terminer le processus dans le menu de l’application", ko: "앱 메뉴에 '프로세스 종료' 표시", tw: "在應用程式功能表中顯示「結束處理程序」", uk: "«Завершити процес» у меню значка"), crate::opt(Opt::NoKill) == 0, || flip(Opt::NoKill)),
     toggle(t!("Крупные карточки Alt+Tab", "Large Alt+Tab cards", ja: "Alt+Tab のカードを大きく", pt: "Cartões grandes no Alt+Tab", zh: "Alt+Tab 大卡片", es: "Tarjetas de Alt+Tab grandes", de: "Große Alt+Tab-Karten", fr: "Grandes vignettes Alt+Tab", tr: "Büyük Alt+Tab kartları", tw: "大型 Alt+Tab 卡片", ko: "Alt+Tab 미리 보기 크게 표시", uk: "Великі картки Alt+Tab"), crate::opt(Opt::BigAltTab) != 0, || flip(Opt::BigAltTab)),
     toggle(t!("Alt+Tab: выбор окна мышью при наведении", "Alt+Tab: hovering picks a window", ja: "Alt+Tab: ポインターを重ねて選択", pt: "Alt+Tab: passar o mouse seleciona", zh: "Alt+Tab：鼠标悬停即选中", es: "Alt+Tab: pasar el ratón elige una ventana", de: "Alt+Tab: Zeigen wählt ein Fenster aus", fr: "Alt+Tab : survolez pour sélectionner une fenêtre", tr: "Alt+Tab: üzerine gelince pencereyi seç", tw: "Alt+Tab：滑鼠停留在視窗上即可選取", ko: "Alt+Tab에서 마우스를 올려 창 선택", uk: "Alt+Tab: вибір вікна наведенням миші"), crate::opt(Opt::NoAltHover) == 0, || flip(Opt::NoAltHover)),
-    toggle(t!("Проводник. Брать размеры папок из Everything", "Explorer. Read folder sizes from Everything"), winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "IndexSizes").unwrap_or(0) != 0, || {
-        let on = winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "IndexSizes").unwrap_or(0) != 0;
-        let _ = i18n::reg::set_dword(r"HKCU\Software\WinRust\Enhancements", "IndexSizes", u32::from(!on));
-    }),
-    toggle(t!("Сортировать файлы и папки вместе по размеру", "Sort files and folders together by size"), winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "MixedBySize").unwrap_or(0) != 0, || {
-        let on = winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "MixedBySize").unwrap_or(0) != 0;
-        let _ = i18n::reg::set_dword(r"HKCU\Software\WinRust\Enhancements", "MixedBySize", u32::from(!on));
-    }),
+    head(t!("Проводник · Размеры папок", "File manager · Folder sizes")),
+    preferences::switch("IndexSizes", t!("Брать размеры папок из Everything", "Read folder sizes from Everything"), false),
+    preferences::switch("MixedBySize", t!("Сортировать файлы и папки вместе по размеру", "Sort files and folders together by size"), false),
     head(t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知", es: "Notificaciones", de: "Benachrichtigungen", tr: "Bildirimler", tw: "通知", ko: "알림", uk: "Сповіщення")),
     toggle(t!("Всплывают у часов (без Проводника)", "Pop up by the clock (without Explorer)", ja: "時計のそばに表示 (エクスプローラーなし)", pt: "Aparecem perto do relógio (sem o Explorer)", zh: "在时钟旁弹出（无资源管理器时）", es: "Aparecen junto al reloj (sin el Explorador)", de: "Erscheinen an der Uhr (ohne Explorer)", fr: "Afficher près de l’horloge (sans l’Explorateur)", tr: "Saatin yanında bildirim aç (Explorer olmadan)", tw: "在時鐘旁彈出（無檔案總管時）", ko: "Explorer 없이 시계 옆에 알림 표시", uk: "Спливають біля годинника (без Провідника)"), crate::opt(Opt::NoToasts) == 0, || flip(Opt::NoToasts)),
     ]);
@@ -188,8 +183,7 @@ pub(super) unsafe fn reset_rows() -> Vec<Row> {
     Row {
         confirm: true,
         ..Row::new(t!("Сбросить всё по умолчанию", "Reset everything to defaults", ja: "すべて初期設定に戻す", pt: "Restaurar tudo ao padrão", zh: "将所有设置恢复默认", es: "Restablecer todo a los valores predeterminados", de: "Alles auf Standard zurücksetzen", fr: "Tout réinitialiser aux valeurs par défaut", tr: "Her şeyi varsayılana sıfırla", tw: "將所有設定重設為預設值", ko: "모든 설정을 기본값으로 초기화", uk: "Скинути все до типових"), Kind::Danger, |_| {
-            let _ = i18n::reg::delete_value(r"HKCU\Software\WinRust\Enhancements", "IndexSizes");
-            let _ = i18n::reg::delete_value(r"HKCU\Software\WinRust\Enhancements", "MixedBySize");
+            preferences::reset();
             i18n::style::reset_all();
             crate::OPTS.iter().for_each(|o| crate::set_opt(o.0, 0));
             crate::barmon::set_chosen("");

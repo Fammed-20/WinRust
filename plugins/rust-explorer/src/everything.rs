@@ -62,17 +62,21 @@ pub(super) fn query(q: &str, max: u32, sizes: bool, sort: u32) -> Option<Results
     static LOCK: Mutex<()> = Mutex::new(());
     let sdk = LIB.get_or_init(Sdk::load).as_ref()?;
     let _guard = LOCK.lock().ok()?;
+    // Keep the UTF-16 search alive until the SDK has finished copying its results.
+    let search = w(q);
     let mut buf = vec![0u16; 32768];
     unsafe {
         (sdk.Everything_Reset)();
-        (sdk.Everything_SetSearchW)(w(q).as_ptr());
+        (sdk.Everything_SetSearchW)(search.as_ptr());
         (sdk.Everything_SetRequestFlags)(if sizes { 0x13 } else { 3 }); // name + path, optional size
         (sdk.Everything_SetMax)(max);
         (sdk.Everything_SetSort)(sort);
         if (sdk.Everything_QueryW)(1) == 0 { return None; }
         let total = (sdk.Everything_GetTotResults)();
         let mut items = Vec::new();
-        for i in 0..(sdk.Everything_GetNumResults)().min(max) {
+        let count = (sdk.Everything_GetNumResults)();
+        if count > max || count > total { return None; }
+        for i in 0..count {
             let n = (sdk.Everything_GetResultFullPathNameW)(i, buf.as_mut_ptr(), buf.len() as u32) as usize;
             if n == 0 || n >= buf.len() - 1 { return None; }
             let mut size = -1;
