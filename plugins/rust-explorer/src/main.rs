@@ -24,7 +24,7 @@
 use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
 use winrust_common::{t, tf, THIS_PC, is_this_pc_address};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{ClientToScreen, GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::{GetCapture, GetFocus, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus}, Shell::*, WindowsAndMessaging::*}};
-mod clipboard_file;
+
 mod handlers;
 use handlers::*;
 mod zipx; // our own ZIP engine (deflate, inflate, container)
@@ -63,6 +63,7 @@ mod rowicons; // the icons of the file list, read in the background
 mod details; // the details pane on the right of the list (icon, name, type / size / location / date, Properties)
 mod finding;
 mod edits;
+mod clipboard_file;
 mod clipcue; // the cue on files waiting on the clipboard: cut = dimmed icon, copy = outline (#681)
 mod share;
 mod thumbq; // which picture is made next: the rows on screen first
@@ -81,7 +82,6 @@ pub(crate) use navigate::*;
 use rowicons::*;
 use finding::*;
 use edits::*;
-
 
 mod state;
 use state::*;

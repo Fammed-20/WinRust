@@ -15,11 +15,10 @@ pub(super) fn available() -> bool {
 }
 
 // Conservative hints only. Never infer a script or executable suffix.
-fn extension(text: &[u16]) -> String {
-    let data = String::from_utf16_lossy(text);
-    let s = data.trim();
+fn extension(data: &str) -> &'static str {
+    let s = data.trim_start_matches('\u{feff}').trim();
     let prefix = s.chars().take(80).collect::<String>().to_ascii_lowercase();
-    let suffix = if prefix.starts_with("<!doctype html") || prefix.starts_with("<html>") || prefix.starts_with("<html ") {
+    if prefix.starts_with("<!doctype html") || prefix.starts_with("<html>") || prefix.starts_with("<html ") {
         ".html"
     } else if prefix.starts_with("<?xml ") && s.ends_with('>') {
         ".xml"
@@ -34,8 +33,7 @@ fn extension(text: &[u16]) -> String {
         ".css"
     } else if prefix.starts_with("fn main()") && s.ends_with('}') {
         ".rs"
-    } else { ".txt" };
-    suffix.to_owned()
+    } else { ".txt" }
 }
 
 #[allow(unsafe_op_in_unsafe_fn)]
@@ -53,7 +51,7 @@ unsafe fn image(bitmap: HANDLE) -> Option<Vec<u8>> {
     stream.Stat(&mut stat, STATFLAG_NONAME).ok()?;
     let len = usize::try_from(stat.cbSize).ok()?;
     let block = GetHGlobalFromStream(&stream).ok()?.0;
-    if len == 0 || len > GlobalSize(block) { return None; }
+    if len == 0 || len > isize::MAX as usize || len > GlobalSize(block) { return None; }
     let p = GlobalLock(block).cast::<u8>();
     if p.is_null() { return None; }
     let bytes = std::slice::from_raw_parts(p, len).to_vec();
@@ -70,13 +68,17 @@ unsafe fn content() -> Option<(String, Vec<u8>)> {
     if !enabled("PasteText") { return None; }
     let block = GetClipboardData(TEXT);
     if block.is_null() { return None; }
-    let n = GlobalSize(block) / 2;
+    let bytes = GlobalSize(block);
+    if bytes < 2 || bytes > isize::MAX as usize { return None; }
+    let n = bytes / 2;
     let p = GlobalLock(block).cast::<u16>();
     if p.is_null() { return None; }
     let data = std::slice::from_raw_parts(p, n);
-    let text = data[..data.iter().position(|&c| c == 0).unwrap_or(n)].to_owned();
+    let text = data.iter().position(|&c| c == 0).map(|end| String::from_utf16_lossy(&data[..end]));
     GlobalUnlock(block);
-    Some((if enabled("DetectFormat") { extension(&text) } else { ".txt".into() }, String::from_utf16_lossy(&text).into_bytes()))
+    let text = text?;
+    let suffix = if enabled("DetectFormat") { extension(&text) } else { ".txt" };
+    Some((suffix.to_owned(), text.into_bytes()))
 }
 
 fn save(dir: &Path, base: &str, ext: &str, bytes: &[u8]) -> io::Result<String> {
@@ -100,7 +102,10 @@ fn save(dir: &Path, base: &str, ext: &str, bytes: &[u8]) -> io::Result<String> {
 }
 
 pub(super) fn paste_data(h: HWND, dir: &Path) {
-    if !dir.is_absolute() || !dir.is_dir() { return; }
+    if !dir.is_absolute() || !dir.is_dir() {
+        warn(h, t!("Для вставки выберите обычную папку", "Choose a file system folder to paste here"));
+        return;
+    }
     let data = unsafe {
         if OpenClipboard(h) == 0 { warn(h, &io::Error::last_os_error().to_string()); return; }
         let data = content();
@@ -124,8 +129,11 @@ mod tests {
     #[test]
     fn port_formats() {
         for (text, ext) in [(r#"{"a": 3}"#, ".json"), ("#!/bin/bash\necho hello", ".txt"),
-            ("<html><body></body></html>", ".html"), ("Привет", ".txt"), ("fn main() {}", ".rs")] {
-            assert_eq!(extension(&text.encode_utf16().collect::<Vec<_>>()), ext);
+            ("<html><body></body></html>", ".html"), ("Привет", ".txt"), ("fn main() {}", ".rs"),
+            ("@echo off\r\ndir", ".txt"), ("[InternetShortcut]\nURL=...", ".txt"),
+            ("\u{feff}<?xml version=\"1.0\"?><root/>", ".xml"), ("# Title\nBody", ".md"),
+            ("SELECT * FROM items;", ".sql"), (".item { color: red }", ".css")] {
+            assert_eq!(extension(text), ext);
         }
     }
     #[test]
@@ -136,6 +144,7 @@ mod tests {
         assert_eq!(save(&dir, "Буфер", ".txt", data).unwrap(), "Буфер.txt");
         assert_eq!(save(&dir, "Буфер", ".txt", b"2").unwrap(), "Буфер (1).txt");
         assert_eq!(fs::read(dir.join("Буфер.txt")).unwrap(), data);
+        assert_eq!(fs::read(dir.join("Буфер (1).txt")).unwrap(), b"2");
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
