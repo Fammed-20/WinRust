@@ -18,6 +18,25 @@ use windows_sys::Win32::Graphics::Gdi::{
 use super::engine::{is_premultiplied, with_engine};
 use super::{FontSpec, FormatKey, colorref_to_rgb, parse_flags};
 
+struct Label {
+    font: windows_sys::Win32::Graphics::Gdi::HGDIOBJ, area: RECT, rgb: u32, style: u32,
+    rect: D2D_RECT_F, clip: D2D_RECT_F, color: D2D1_COLOR_F,
+    format: IDWriteTextFormat, flags: D2D1_DRAW_TEXT_OPTIONS, text: Vec<u16>,
+}
+
+thread_local! {
+    static LABELS: std::cell::RefCell<Option<TextFrame>> = const { std::cell::RefCell::new(None) };
+}
+
+struct TextFrame {
+    dc: HDC, bounds: WRECT, premul: bool, labels: Vec<Label>,
+}
+
+mod frame;
+mod runs;
+pub use frame::{begin_text_frame, finish_text_frame};
+pub use runs::{Run, draw_runs, draw_text_batch};
+
 unsafe fn active_font(dc: HDC) -> Option<FontSpec> {
     let hfont = unsafe { GetCurrentObject(dc, OBJ_FONT as u32) };
     if hfont.is_null() {
@@ -84,7 +103,6 @@ pub unsafe fn draw_text_clipped(
     let parsed = parse_flags(flags);
     let key = FormatKey::new(spec, parsed);
     let premul = is_premultiplied();
-    let utf16: Vec<u16> = text.encode_utf16().collect();
     let (cr, cg, cb) = colorref_to_rgb(color);
     let d2d_col = D2D1_COLOR_F { r: cr, g: cg, b: cb, a: 1.0 };
     let wrc = WRECT { left: clip.left, top: clip.top, right: clip.right, bottom: clip.bottom };
@@ -113,6 +131,25 @@ pub unsafe fn draw_text_clipped(
         } else {
             (&eng.rt_opaque, &eng.brush_opaque)
         };
+        if LABELS.with_borrow_mut(|slot| {
+            let Some(frame) = slot.as_mut().filter(|f| f.dc == dc && f.premul == premul) else { return false };
+            use windows_sys::Win32::Graphics::Gdi::{GetClipBox, GetCurrentObject, OBJ_FONT};
+            let mut c = RECT::default();
+            unsafe { GetClipBox(dc, &mut c); }
+            let visible = D2D_RECT_F {
+                left: clip.left.max(c.left) as f32, top: clip.top.max(c.top) as f32,
+                right: clip.right.min(c.right) as f32, bottom: clip.bottom.min(c.bottom) as f32,
+            };
+            if visible.right > visible.left && visible.bottom > visible.top {
+                frame.labels.push(Label {
+                    font: unsafe { GetCurrentObject(dc, OBJ_FONT as u32) }, area: r, rgb: color, style: flags,
+                    rect: D2D_RECT_F { left: r.left as _, top: r.top as _, right: r.right as _, bottom: r.bottom as _ },
+                    clip: visible, color: d2d_col, format: fmt.clone(), flags: opts, text: text.encode_utf16().collect(),
+                });
+            }
+            true
+        }) { return true; }
+        let utf16: Vec<u16> = text.encode_utf16().collect();
         if unsafe { rt.BindDC(WHDC(dc as _), &wrc) }.is_err() {
             *slot = None;
             return false;
@@ -133,66 +170,6 @@ pub unsafe fn draw_text_clipped(
         unsafe { gdi_fallback(dc, text, r, color, flags) };
     }
     ok
-}
-
-/// Draws a batch of strings with a single `BindDC` / `BeginDraw` / `EndDraw` pass (e.g. emoji grids).
-/// Each item is `(text, rect, px, colorref)`.
-///
-/// # Safety
-/// `dc` must be a valid Win32 device context for the duration of the call.
-pub unsafe fn draw_text_batch(
-    dc: HDC,
-    bounds: RECT,
-    face: &str,
-    weight: i32,
-    flags: u32,
-    draws: &[(&str, RECT, i32, u32)],
-) -> bool {
-    if draws.is_empty() {
-        return true;
-    }
-    let parsed = parse_flags(flags);
-    let opts = draw_options(parsed.no_clip);
-    let wrc = WRECT { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom };
-
-    with_engine(|slot| {
-        let Some(eng) = slot.as_mut() else {
-            return false;
-        };
-        let mut fmts: Vec<IDWriteTextFormat> = Vec::with_capacity(draws.len());
-        for &(_, _, px, _) in draws {
-            let spec = FontSpec { face: face.to_string(), px: px.max(1), weight, italic: false };
-            match unsafe { eng.format(FormatKey::new(spec, parsed)) } {
-                Some(f) => fmts.push(f.clone()),
-                None => return false,
-            }
-        }
-        if unsafe { eng.rt_opaque.BindDC(WHDC(dc as _), &wrc) }.is_err() {
-            *slot = None;
-            return false;
-        }
-        unsafe { eng.rt_opaque.BeginDraw() };
-        for (&(ch, r, _, col), fmt) in draws.iter().zip(fmts.iter()) {
-            let (cr, cg, cb) = colorref_to_rgb(col);
-            let d2d_col = D2D1_COLOR_F { r: cr, g: cg, b: cb, a: 1.0 };
-            let utf16: Vec<u16> = ch.encode_utf16().collect();
-            let dr = D2D_RECT_F {
-                left: (r.left - bounds.left) as f32,
-                top: (r.top - bounds.top) as f32,
-                right: (r.right - bounds.left) as f32,
-                bottom: (r.bottom - bounds.top) as f32,
-            };
-            unsafe {
-                eng.brush_opaque.SetColor(&d2d_col);
-                eng.rt_opaque.DrawText(&utf16, fmt, &dr, &eng.brush_opaque, opts, DWRITE_MEASURING_MODE_NATURAL);
-            }
-        }
-        if unsafe { eng.rt_opaque.EndDraw(None, None) }.is_err() {
-            *slot = None;
-            return false;
-        }
-        true
-    })
 }
 
 /// Measures `text` using the `HFONT` currently selected in `dc` via DirectWrite `IDWriteTextLayout`.

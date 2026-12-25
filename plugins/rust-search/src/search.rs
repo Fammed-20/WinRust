@@ -70,24 +70,55 @@ pub(crate) fn term_matches(name: &str, t: &str) -> bool {
     }
 }
 
+/// `(not launchable, rank, stem length)` of a hit, as the lowercased name gives them. A broad term hits most of the
+/// index, so an ASCII name is compared byte by byte instead of being lowercased into a new String.
+pub(crate) fn hit_key(name: &str, t: &str) -> (u8, u8, usize) {
+    if !name.is_ascii() {
+        let n = name.to_lowercase();
+        let stem = strip_app_ext(&n);
+        let rank = if stem == t || n == t { 0 } else if n.starts_with(t) { 1 } else { 2 };
+        return (!is_launchable_ext(&n) as u8, rank, stem.len());
+    }
+    // ASCII lowercasing keeps every byte in place, and both extension checks ignore ASCII case.
+    let lower_eq = |h: &[u8], t: &[u8]| h.len() == t.len() && h.iter().zip(t).all(|(a, b)| a.to_ascii_lowercase() == *b);
+    let (n, t) = (name.as_bytes(), t.as_bytes());
+    let stem = strip_app_ext(name).len();
+    let rank = if lower_eq(&n[..stem], t) || lower_eq(n, t) {
+        0
+    } else if n.len() >= t.len() && lower_eq(&n[..t.len()], t) {
+        1
+    } else {
+        2
+    };
+    (!is_launchable_ext(name) as u8, rank, stem)
+}
+
 /// Ranked paths (exact name, then name starts with first term, then the rest; shorter names first) and total hit count.
 /// Paths under `rules` (the user's search-exclude.txt) are not hits at all, so they cannot fill the 100 rows.
 pub(crate) fn query(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> (Vec<String>, usize) {
     query_page(idx, drive, terms, rules, 0)
 }
 
+/// The terms that can change the answer: one that repeats or is part of another says nothing new. A request of two
+/// thousand times "a" kept every other search waiting for 15 seconds. The first stays, the ranking goes by it.
+fn needed(terms: &[String]) -> Vec<String> {
+    let implied = |i: usize, t: &String| terms.iter().enumerate().any(|(j, o)| {
+        j != i && if o == t { j < i } else { !t.starts_with('*') && o.trim_start_matches('*').contains(t.as_str()) }
+    });
+    terms.iter().enumerate().filter(|(i, t)| *i == 0 || !implied(*i, t)).map(|(_, t)| t.clone()).collect()
+}
+
 /// Rank one fixed-size candidate block at a time. The record number breaks ties, so a stable index
 /// gives disjoint pages even when the parallel scan returns the same candidates in a different order.
 pub(crate) fn query_page(idx: &Index, drive: char, terms: &[String], rules: &[Exclude], offset: usize) -> (Vec<String>, usize) {
+    let terms = &needed(terms)[..];
     // Launchable entries are candidates first so a name-length cut cannot drop them behind data files or folders.
     let mut hits: Vec<(u8, u8, usize, u32)> = idx.par_filter_map(|rec, n| {
         if !terms.iter().all(|t| term_matches(n, t)) || (!rules.is_empty() && excluded(idx, drive, rec, rules)) {
             return None;
         }
-        let n = n.to_lowercase(); // only for the few hits
-        let stem = strip_app_ext(&n);
-        let rank = if stem == terms[0] || n == terms[0] { 0 } else if n.starts_with(&terms[0]) { 1 } else { 2 };
-        Some((!is_launchable_ext(&n) as u8, rank, stem.len(), rec))
+        let (launch, rank, stem) = hit_key(n, &terms[0]);
+        Some((launch, rank, stem, rec))
     });
     let total = hits.len();
     if offset >= total { return (Vec::new(), total); }
@@ -141,7 +172,7 @@ pub(crate) fn render(idx: &Index, drive: char, terms: &[String], rules: &[Exclud
 /// extensions. Names only: the client reads them with its own rights.
 pub(crate) fn list_files(idx: &Index, drive: char, request: &str, rules: &[Exclude]) -> String {
     let (folder, exts) = request.split_once(LIST).unwrap_or((request, ""));
-    let folder = format!("{}\\", folder.trim_end_matches('\\').to_lowercase());
+    let folder = format!("{}\\", folder.replace('/', "\\").trim_end_matches('\\').to_lowercase());
     let exts: Vec<&str> = exts.split(',').collect();
     let paths = idx.par_filter_map(|rec, n| {
         let (_, ext) = n.rsplit_once('.')?;
@@ -154,3 +185,37 @@ pub(crate) fn list_files(idx: &Index, drive: char, request: &str, rules: &[Exclu
     format!("{LIST}ok\n{}", paths.join("\n"))
 }
 
+#[cfg(test)]
+mod hit_key_tests {
+    use super::*;
+
+    #[test]
+    fn terms_that_say_nothing_new_are_dropped() {
+        for (q, want) in [("a a a a", "a"), ("note notepad note", "note notepad"), ("x notepad note pad", "x notepad"), ("a *.txt txt *.txt", "a *.txt"), ("a *", "a *"), ("txt *.txt", "txt *.txt")] {
+            let terms: Vec<String> = q.split(' ').map(String::from).collect();
+            assert_eq!(needed(&terms).join(" "), want, "{q}");
+            for n in ["a.txt", "Notepad.exe", "xnotepad", "txt.a", "aaa"] {
+                assert_eq!(terms.iter().all(|t| term_matches(n, t)), needed(&terms).iter().all(|t| term_matches(n, t)), "{q} {n}");
+            }
+        }
+    }
+
+    fn lowered(name: &str, t: &str) -> (u8, u8, usize) {
+        let n = name.to_lowercase();
+        let stem = strip_app_ext(&n);
+        let rank = if stem == t || n == t { 0 } else if n.starts_with(t) { 1 } else { 2 };
+        (!is_launchable_ext(&n) as u8, rank, stem.len())
+    }
+
+    #[test]
+    fn hit_key_matches_the_lowercased_name() {
+        let names = ["Steam.exe.LNK", "steam", "STEAM.exe", "steamapps", "Steam.URL", "notes.txt", "x.lnk", ".exe", "a.exe.lnk",
+            "Calc.CMD", "ÄPFEL.exe", "äpfel", "Résumé.lnk", "İstanbul.txt", "", "ab"];
+        let terms = ["steam", "steam.exe", "steam.exe.lnk", "äpfel", "x", "", "*.lnk", "Steam", "résumé", "ab", "abc", "i̇stanbul"];
+        for n in names {
+            for t in terms {
+                assert_eq!(hit_key(n, t), lowered(n, t), "{n:?} {t:?}");
+            }
+        }
+    }
+}

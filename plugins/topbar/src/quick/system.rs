@@ -1,33 +1,13 @@
 use super::*;
-
-const EFFICIENCY: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
-const BALANCED: GUID = GUID::from_u128(0);
-
-/// An export of powrprof.dll that its import library does not list, so it is looked up at run time.
-fn powrprof(name: &[u8]) -> Option<usize> {
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    let dll: Vec<u16> = "powrprof.dll".encode_utf16().chain([0]).collect();
-    unsafe { GetProcAddress(LoadLibraryW(dll.as_ptr()), name.as_ptr()).map(|f| f as usize) }
-}
-
-/// The power mode in force (None where Windows has no such setting).
-fn overlay() -> Option<GUID> {
-    let f = powrprof(b"PowerGetActualOverlayScheme\0")?;
-    let mut g = BALANCED;
-    (unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(*mut GUID) -> u32>(f)(&mut g) } == 0).then_some(g)
-}
+use winrust_common::power_mode::{self, Mode};
 
 /// On while the power mode is "best power efficiency" or Windows' battery saver is on.
 pub fn energy_saver() -> bool {
-    let eco = overlay().is_some_and(|g| (g.data1, g.data2, g.data3, g.data4) == (EFFICIENCY.data1, EFFICIENCY.data2, EFFICIENCY.data3, EFFICIENCY.data4));
-    let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
-    eco || (unsafe { GetSystemPowerStatus(&mut s) } != 0 && s.SystemStatusFlag == 1)
+    power_mode::chosen() == Some(Mode::Efficiency) || power_mode::battery_saver()
 }
 
 pub fn set_energy_saver(on: bool) {
-    if let Some(f) = powrprof(b"PowerSetActiveOverlayScheme\0") {
-        unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(GUID) -> u32>(f)(if on { EFFICIENCY } else { BALANCED }) };
-    }
+    power_mode::set(if on { Mode::Efficiency } else { Mode::Balanced });
 }
 
 // ---- accessibility ----
@@ -61,28 +41,61 @@ pub fn set_keys(filter: bool, on: bool) {
     }
 }
 
-/// Whether a program of that exe name is running (Narrator.exe, Magnify.exe).
-pub fn running(exe: &str) -> bool {
+/// A process entry's exe name (UTF-16, up to its NUL) is `exe`, ASCII case ignored: what comparing
+/// `String::from_utf16_lossy(name)` with `eq_ignore_ascii_case` says, without making the String.
+pub(super) fn exe_is(name: &[u16], exe: &str) -> bool {
+    let name = &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())];
+    let mut want = exe.chars();
+    char::decode_utf16(name.iter().copied())
+        .all(|c| want.next().is_some_and(|w| c.unwrap_or(char::REPLACEMENT_CHARACTER).eq_ignore_ascii_case(&w)))
+        && want.next().is_none()
+}
+
+/// Which of `exes` the process names name, one bit each (bit i: `exes[i]`); stops reading names once every one is found.
+pub(super) fn find_exes(names: impl IntoIterator<Item = impl AsRef<[u16]>>, exes: &[&str]) -> u32 {
+    debug_assert!(exes.len() < 32);
+    let all = (1u32 << exes.len()) - 1;
+    let mut found = 0;
+    for n in names {
+        for (i, e) in exes.iter().enumerate() {
+            if found & (1 << i) == 0 && exe_is(n.as_ref(), e) {
+                found |= 1 << i;
+            }
+        }
+        if found == all {
+            break;
+        }
+    }
+    found
+}
+
+/// Which of these programs run, by exe name, from one process snapshot (see `find_exes`).
+pub(super) fn running_of(exes: &[&str]) -> u32 {
     use windows_sys::Win32::{Foundation::CloseHandle, System::Diagnostics::ToolHelp::*};
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = false;
         let mut ok = Process32FirstW(snap, &mut e) != 0;
-        while ok && !found {
-            let n = &e.szExeFile[..e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len())];
-            found = String::from_utf16_lossy(n).eq_ignore_ascii_case(exe);
+        let names = std::iter::from_fn(|| {
+            let n = ok.then_some(e.szExeFile)?;
             ok = Process32NextW(snap, &mut e) != 0;
-        }
+            Some(n)
+        });
+        let found = find_exes(names, exes);
         CloseHandle(snap);
         found
     }
 }
 
+/// Whether a program of that exe name is running (Narrator.exe, Magnify.exe).
+pub fn running(exe: &str) -> bool {
+    running_of(&[exe]) != 0
+}
+
 /// Anything of the accessibility group is on (lights the tile).
 pub fn accessibility_on() -> bool {
-    sticky_keys() || filter_keys() || running("Narrator.exe") || running("Magnify.exe")
+    sticky_keys() || filter_keys() || running_of(&["Narrator.exe", "Magnify.exe"]) != 0
 }
 
 // ---- mobile hotspot (#176) ----
@@ -114,7 +127,7 @@ pub fn hotspot() -> Option<bool> {
 /// Starts or stops sharing the internet connection over Wi-Fi (the network name and password are the ones set in Windows).
 pub fn set_hotspot(on: bool) {
     HOT.store(on as i8, Relaxed);
-    std::thread::spawn(move || {
+    crate::shared::spawn(move || {
         if let Some(m) = tethering() {
             let _ = if on { m.StartTetheringAsync().and_then(|a| a.join()).map(|_| ()) } else { m.StopTetheringAsync().and_then(|a| a.join()).map(|_| ()) };
         }
