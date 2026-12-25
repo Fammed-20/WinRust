@@ -28,6 +28,7 @@ pub(crate) enum TopAction {
 pub(crate) enum SelAction {
     Tool(Tool),
     Undo,
+    Scroll,
     Pin,
     Edit,
     Save,
@@ -128,6 +129,24 @@ pub(crate) enum Stroke {
     Rect((i32, i32), (i32, i32)),
     Arrow((i32, i32), (i32, i32)),
     Blur((i32, i32), (i32, i32)),
+}
+
+impl Stroke {
+    pub(crate) fn begin(tool: Tool, p: (i32, i32)) -> Self {
+        match tool {
+            Tool::Pen => Self::Pen(vec![p]),
+            Tool::Rect => Self::Rect(p, p),
+            Tool::Arrow => Self::Arrow(p, p),
+            Tool::Blur => Self::Blur(p, p),
+        }
+    }
+
+    pub(crate) fn extend(&mut self, p: (i32, i32)) {
+        match self {
+            Self::Pen(v) => v.push(p),
+            Self::Rect(_, b) | Self::Arrow(_, b) | Self::Blur(_, b) => *b = p,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

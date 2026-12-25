@@ -5,12 +5,13 @@ mod graph;
 mod overlays;
 mod perf_items;
 mod perf_layout;
+mod perf_npu;
 mod perf_view;
 mod table;
 
 #[cfg(test)]
 pub use perf_items::conn_name;
-pub use perf_items::perf_items;
+pub use perf_items::perf_items_for;
 pub use perf_layout::{PerfItem, PerfKind, graph_span, perf_kinds, perf_layout, perf_metrics, tile_cols};
 use perf_layout::mem_dimm_facts;
 pub use perf_view::{GLayout, GraphSpec};
@@ -23,6 +24,11 @@ pub const BAND_H: f64 = 52.0;
 pub const COL_MIN: f64 = 48.0;
 /// Максимальная ширина: дальше колонка просто уводит остальные за правый край.
 pub const COL_MAX: f64 = 900.0;
+
+/// Every item in full, for the clipboard copy. The painter asks `perf_items_for` for the selected item's details only.
+pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
+    perf_items_for(d, None)
+}
 
 pub fn series_color(i: usize, dark: bool) -> Rgb {
     let c = [Rgb(10, 132, 255), Rgb(94, 92, 230), Rgb(48, 209, 88), Rgb(255, 159, 10), Rgb(191, 90, 242)][i.min(4)]; // Apple system blue, indigo, green, orange, purple
@@ -216,7 +222,7 @@ mod tests {
 
     fn gpu(name: &str, vendor: u32) -> GpuState {
         GpuState {
-            adapter: crate::gpu::Adapter { name: name.into(), vendor, luid: (vendor, 0), dedicated: 4 << 30, shared: 8 << 30, dx: "DirectX 12 (FL 12_1)".into(), location: "PCI-шина 0, устройство 2, функция 0".into() },
+            adapter: crate::gpu::Adapter { name: name.into(), vendor, luid: (vendor, 0), dedicated: 4 << 30, shared: 8 << 30, dx: "DirectX 12 (FL 12_1)".into(), location: "PCI-шина 0, устройство 2, функция 0".into(), npu: false },
             reg: Default::default(),
             util: 0.0,
             ded_used: 0,
@@ -245,6 +251,19 @@ mod tests {
         let d1 = &items[3];
         assert!(d1.facts.iter().any(|f| f.0.contains("Системный") && f.1 == "Нет"));
         assert_eq!(conn_name("Bluetooth Device (Personal Area Network)"), "Bluetooth");
+    }
+
+    #[test]
+    fn an_npu_has_a_page_of_its_own_and_leaves_the_gpus_alone() {
+        let mut d = Data::new(crate::store::Settings::default());
+        let mut npu = gpu("NPU Compute Accelerator Device", 0);
+        (npu.adapter.npu, npu.util) = (true, 42.0);
+        d.gpus = vec![gpu("AMD Radeon 880M", 0x1002), npu];
+        let items = perf_items(&d);
+        let (g, n) = (&items[items.len() - 2], &items[items.len() - 1]);
+        assert_eq!((g.title.as_str(), g.graphs.len()), ("GPU 0", 6));
+        assert_eq!((n.title.as_str(), n.line2.as_str(), n.graphs.len()), ("NPU 0", "42%", 2));
+        assert_eq!(perf_metrics(&d, n.kind), n.metrics());
     }
 
     #[test]
@@ -332,6 +351,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn painting_builds_details_for_the_selected_item_only() {
+        let mut d = Data::new(crate::store::Settings::default());
+        d.disks = vec![disk(0, "C:"), disk(1, "D:")];
+        d.nics = vec![nic("Intel Wi-Fi 6 AX200"), nic("Realtek PCIe GbE Family Controller")];
+        d.gpus = vec![gpu("Intel UHD Graphics", 0x8086), gpu("AMD Radeon RX", 0x1002)];
+        let dimm = crate::hw::Dimm { size_mb: 8192, form: "DIMM", kind: "DDR4", speed: 3200, cfg_speed: 3200, locator: "DIMM_A1".into(), mfr: "Crucial".into() };
+        d.hw_mem = crate::hw::MemHw { dimms: vec![dimm], slots: 2 };
+        d.cfg.cpu_graph = 1;
+        d.series.cores = vec![VecDeque::new(); 8];
+        let pairs = |items: &[PerfItem]| items.iter().map(|i| i.stats.len() + i.facts.len()).sum::<usize>();
+        let full = perf_items(&d);
+        // CPU 6+8, memory 6+6, two disks 4+5, two adapters 2+3, two GPUs 4+5
+        assert_eq!(pairs(&full), 72);
+        assert_eq!(pairs(&perf_items_for(&d, Some(PerfKind::Disk(1)))), 9);
+        for sel in perf_kinds(&d) {
+            let part = perf_items_for(&d, Some(sel));
+            assert_eq!(part.len(), full.len());
+            for (p, f) in part.iter().zip(&full) {
+                // what the list on the left draws is the same for every item
+                assert_eq!((p.kind, &p.title, &p.line1, &p.line2, &p.thumb), (f.kind, &f.title, &f.line1, &f.line2, &f.thumb));
+                assert_eq!((&p.graphs[0].series, p.graphs[0].ymax), (&f.graphs[0].series, f.graphs[0].ymax));
+                if p.kind == sel {
+                    assert_eq!((p.metrics(), p.graphs.len(), &p.big_title, &p.device), (f.metrics(), f.graphs.len(), &f.big_title, &f.device));
+                    if sel != PerfKind::Cpu {
+                        // the CPU's up time may tick between the two builds
+                        assert_eq!((&p.stats, &p.facts, &p.composition), (&f.stats, &f.facts, &f.composition), "{sel:?}");
+                    }
+                } else {
+                    assert!(p.stats.is_empty() && p.facts.is_empty() && p.composition.is_none(), "{:?} built for {sel:?}", p.kind);
+                }
+            }
+        }
+        // a device that is gone: the painter shows the first item, the CPU, so that one gets its details
+        let gone = perf_items_for(&d, Some(PerfKind::Gpu(9)));
+        assert_eq!(gone[0].metrics(), full[0].metrics());
+        assert_eq!(pairs(&gone), pairs(&full[..1]));
     }
 
     #[test]

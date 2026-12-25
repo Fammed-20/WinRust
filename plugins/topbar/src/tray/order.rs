@@ -8,11 +8,19 @@ thread_local! {
 }
 
 
+pub(super) fn packed_position(pt: POINT) -> usize {
+    ((pt.x as u32 & 0xffff) | (pt.y as u32) << 16) as usize
+}
+
 pub(super) unsafe fn post_icon(hwnd: HWND, uid: u32, cb: u32, ver: u32, ev: u32) {
+    let mut pt = POINT::default();
+    if ver >= 4 { GetCursorPos(&mut pt); }
+    post_icon_at(hwnd, uid, cb, ver, ev, pt);
+}
+
+pub(super) unsafe fn post_icon_at(hwnd: HWND, uid: u32, cb: u32, ver: u32, ev: u32, pt: POINT) {
     if ver >= 4 {
-        let mut pt: POINT = zeroed();
-        GetCursorPos(&mut pt);
-        PostMessageW(hwnd, cb, ((pt.x as u32 & 0xffff) | (pt.y as u32) << 16) as usize, (ev | (uid & 0xffff) << 16) as isize);
+        PostMessageW(hwnd, cb, packed_position(pt), (ev | (uid & 0xffff) << 16) as isize);
     } else {
         PostMessageW(hwnd, cb, uid as usize, ev as isize);
     }
@@ -62,6 +70,9 @@ fn kept(icon: &TIcon, shown: &[String], all: bool) -> bool {
 
 /// Indices into TAPPS of the icons kept on the bar; the rest live in the chevron flyout ("every icon" keeps none there).
 pub(crate) fn bar_idx() -> Vec<usize> {
+    if second::hides().tray {
+        return Vec::new();
+    }
     with_tray(|t, shown, all| {
         let mut v: Vec<usize> = t.iter().enumerate().filter(|(_, x)| !x.hidden && kept(x, shown, all)).map(|(i, _)| i).collect();
         // the saved list is also the order (#821); icons not in it keep the order they registered in, after the others
@@ -115,7 +126,7 @@ pub(crate) fn windows_promoted() -> Option<Vec<String>> {
 }
 /// True when the chevron has something to show: at least one tray icon lives only in its flyout.
 pub(crate) fn chevron_shown() -> bool {
-    with_tray(|icons, shown, all| !all && icons.iter().any(|x| !x.hidden && !kept(x, shown, all)))
+    !second::hides().tray && with_tray(|icons, shown, all| !all && icons.iter().any(|x| !x.hidden && !kept(x, shown, all)))
 }
 
 /// Bar slots of the tray: the icons kept on the bar, plus the chevron when it is shown.
