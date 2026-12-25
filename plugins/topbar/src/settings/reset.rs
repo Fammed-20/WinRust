@@ -46,7 +46,7 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
             relook(true);
         }
         4 => {
-            let _ = i18n::reg::delete_value(r"HKCU\Software\WinRust\Enhancements", "SkipExtensionWarning");
+            preferences::reset();
             crate::set_stick(false);
             st::set_alttab_per_monitor(false);
             off!(Opt::OwnMonitor, Opt::MenuClick, Opt::GroupClick, Opt::MidNew, Opt::NoDragSnap, Opt::NoKill, Opt::BigAltTab, Opt::NoAltHover, Opt::NoToasts, Opt::SecondNoStart, Opt::SecondNoPins, Opt::SecondNoTray, Opt::SecondNoClock);
@@ -78,7 +78,7 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
         }
         // the Reset section: everything at once, the way its own row does
         _ => {
-            let _ = i18n::reg::delete_value(r"HKCU\Software\WinRust\Enhancements", "SkipExtensionWarning");
+            preferences::reset();
             i18n::style::reset_all();
             crate::OPTS.iter().for_each(|o| crate::set_opt(o.0, 0));
             crate::barmon::set_chosen("");
@@ -94,3 +94,5 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
     RESET_ARMED.set(false);
     InvalidateRect(h, null(), 0);
 }
+
+
