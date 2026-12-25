@@ -5,12 +5,28 @@ use super::actions::*;
 use super::input::*;
 use super::paint_view::paint;
 
+unsafe fn pin_selection(hw: HWND) {
+    // Leave focused text fields, modal dialogs and in-progress gestures alone.
+    if GetFocus() == hw && ST.with_borrow(|slot| slot.as_ref().is_some_and(|s| {
+        can_pin(s.sel.is_some(), s.video, s.drag.is_some() || s.active_stroke.is_some())
+    })) {
+        handle_sel_action(hw, SelAction::Pin);
+    }
+}
+
 pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg != WM_DESTROY && scroll::active() {
+        return scroll::dispatch(hw, msg, wp, lp);
+    }
     match msg {
+        modes::CYCLE => {
+            if GetFocus() == hw { modes::cycle(hw); }
+            0
+        }
         WM_ERASEBKGND => 1,
         WM_SETCURSOR => {
             let cur = ST.with_borrow(|slot| slot.as_ref().map_or(IDC_CROSS, |s| s.cursor));
-            SetCursor(LoadCursorW(null_mut(), cur));
+            set_pointer(cur);
             1
         }
         WM_TIMER if wp == ANIM_TIMER => {
@@ -54,7 +70,7 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
                     && sel.h() >= 12
                 {
                     let bounds = Rect { left: 0, top: 0, right: s.w, bottom: s.h };
-                    let sb = ui::sel_bar_layout(sel, bounds, s.top_bar.bar, s.video, !s.strokes.is_empty(), s.scale);
+                    let sb = ui::selection_layout(sel, bounds, s.top_bar.bar, s.video, !s.strokes.is_empty(), s.scale, &s.toolbar);
                     let b = sb.bar;
                     dirty[1] = Some(RECT { left: b.left - pad, top: (b.top - sel_slide).max(0), right: b.right + pad, bottom: b.bottom + sel_slide });
                 }
@@ -62,10 +78,16 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
             });
             if done {
                 KillTimer(hw, ANIM_TIMER);
+            } else {
+                winrust_common::frames::next(hw, ANIM_TIMER);
             }
             for r in dirty.into_iter().flatten() {
                 InvalidateRect(hw, &r, 0);
             }
+            0
+        }
+        PIN_SELECTION => {
+            pin_selection(hw);
             0
         }
         WM_PAINT => {
@@ -81,10 +103,11 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
         }
         WM_KEYDOWN => {
             let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
-            let video = ST.with_borrow(|slot| slot.as_ref().is_some_and(|s| s.video));
+            let shift = GetKeyState(VK_SHIFT as i32) < 0;
+            let alt = GetKeyState(VK_MENU as i32) < 0;
+            let (video, selected) = ST.with_borrow(|slot| slot.as_ref().map_or((false, false), |s| (s.video, s.sel.is_some())));
             if wp == VK_ESCAPE as usize {
-                let had_sel = ST.with_borrow(|slot| slot.as_ref().is_some_and(|s| s.sel.is_some()));
-                if had_sel {
+                if selected {
                     handle_sel_action(hw, SelAction::Clear);
                 } else {
                     DestroyWindow(hw);
@@ -94,23 +117,38 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
                     record(hw);
                 }
             } else if matches!(wp as u16, VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN) {
-                lens::nudge(hw, wp as u16, ctrl, GetKeyState(VK_SHIFT as i32) < 0);
-            } else if !ctrl && wp == b'C' as usize && lens::enabled() {
+                lens::nudge(hw, wp as u16, ctrl, shift);
+            } else if !ctrl && !shift && !alt && wp == b'C' as usize {
                 if lens::copy_color(hw) { DestroyWindow(hw); }
-            } else if ctrl && wp == b'Z' as usize {
-                handle_sel_action(hw, SelAction::Undo);
-            } else if (ctrl && wp == b'C' as usize) || wp == VK_RETURN as usize {
-                complete(hw, CompleteKind::Copy);
-            } else if ctrl && wp == b'S' as usize {
-                complete(hw, CompleteKind::Save);
+            } else if selected && redo_key(wp as u16, ctrl, shift, alt) {
+                history_step(hw, true);
+            } else if let Some(action) = capture_key(wp as u16, ctrl, shift, alt, selected) {
+                if action == SelAction::Pin { pin_selection(hw); }
+                else { handle_sel_action(hw, action); }
             }
             0
         }
         WM_DESTROY => {
+            modes::listen(null_mut(), 0);
+            scroll::clear();
             KillTimer(hw, ANIM_TIMER);
             PostQuitMessage(0);
             0
         }
         _ => DefWindowProcW(hw, msg, wp, lp),
     }
+}
+
+fn redo_key(key: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
+    ctrl && !alt && matches!((key, shift), (VK_Y, false) | (VK_Z, true))
+}
+
+#[test]
+fn redo_shortcuts_leave_undo_and_modified_keys_alone() {
+    assert!(redo_key(VK_Y, true, false, false));
+    assert!(redo_key(VK_Z, true, true, false));
+    assert!(!redo_key(VK_Z, true, false, false));
+    assert!(!redo_key(VK_Y, true, true, false));
+    assert!(!redo_key(VK_Y, true, false, true));
+    assert!(!redo_key(VK_Y, false, false, false));
 }

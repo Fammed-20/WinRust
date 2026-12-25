@@ -1,6 +1,6 @@
 //! Win+V without Explorer (#171): the bar listens to the clipboard and keeps the last texts and images copied;
 //! Win+V opens a Windows 11-style clipboard panel with multi-line text cards, image previews, pin/unpin,
-//! individual remove, and clear all (preserving pinned entries). In memory only: nothing is written to disk,
+//! individual remove, and clear all (preserving pinned and protected entries). In memory only: nothing is written to disk,
 //! and copies a password manager marks as private are not kept.
 use std::{
     cell::{Cell, RefCell},
@@ -19,7 +19,7 @@ pub(super) const MAX: usize = 25;
 pub(super) const CF_DIB: u32 = 8;
 pub(super) const CF_UNICODETEXT: u32 = 13;
 pub(super) const MAX_IMAGE_BYTES: usize = 24 * 1024 * 1024;
-pub(super) const MAX_TOTAL_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_TOTAL_IMAGE_BYTES: usize = 32 * 1024 * 1024; // as kept: packed
 pub(super) const MAX_TEXT_UNITS: usize = 1024 * 1024; // UTF-16 units; a longer copy is left out of history, not cut
 
 // Panel layout in logical pixels (scaled by crate::sc).
@@ -36,19 +36,22 @@ pub(super) const EMPTY_H: i32 = 168;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
     Text(String),
-    Image { dib: Vec<u8>, w: i32, h: i32 },
+    Image { dib: Packed, thumb: Vec<u8>, w: i32, h: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub content: Content,
     pub pinned: bool,
+    protected: bool,
+    order: u64,
 }
 
 impl Entry {
+    fn kept(&self) -> bool { self.pinned || self.protected }
     pub(super) fn image_bytes(&self) -> usize {
         match &self.content {
-            Content::Image { dib, .. } => dib.len(),
+            Content::Image { dib, thumb, .. } => dib.size() + thumb.len(),
             Content::Text(_) => 0,
         }
     }
@@ -67,6 +70,7 @@ pub(super) enum Hit {
     Clear,
     Card(usize),
     Remove(usize),
+    Protect(usize),
     Pin(usize),
 }
 
@@ -128,6 +132,7 @@ pub(super) fn empty_hint(snip: winrust_common::shortcuts::Shortcut) -> String {
 mod clipboard;
 mod draw;
 mod layout;
+mod pack;
 mod panel;
 mod store;
 mod wnd;
@@ -137,4 +142,5 @@ mod hist_tests;
 pub use clipboard::{KEY, READ, on_update, read_done};
 pub(crate) use clipboard::{get_text_capped, set_text};
 use clipboard::PANEL_HW;
+use pack::Packed;
 pub use panel::show;

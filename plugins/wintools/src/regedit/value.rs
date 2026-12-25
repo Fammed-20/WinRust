@@ -46,18 +46,45 @@ pub(super) fn units(b: &[u8]) -> Vec<u16> {
     b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
 }
 
-/// Data as the text the edit box takes back (see `parse`).
+/// Data as the text the edit box takes back (see `parse`); a multi-string has its own box (`multi::lines`), this is its text for the list and the search.
 pub fn show(ty: u32, b: &[u8]) -> String {
     match ty {
         1 | 2 => reg::text(ty, b).unwrap_or_default(),
         7 => String::from_utf16_lossy(&units(b)).trim_end_matches('\0').replace('\0', "|"),
         4 if b.len() == 4 => format!("0x{:x}", u32::from_le_bytes(b.try_into().unwrap())),
         11 if b.len() == 8 => format!("0x{:x}", u64::from_le_bytes(b.try_into().unwrap())),
-        _ => b.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "),
+        _ => hex(b, usize::MAX),
     }
 }
 
-/// The typed text back to bytes. Numbers: decimal or 0x..; binary: hex pairs; multi-string: lines split by |.
+/// The first `max` characters of `show`; hex data is formatted only as far as that, not for the whole value.
+pub fn preview(ty: u32, b: &[u8], max: usize) -> String {
+    match ty {
+        1 | 2 | 7 => {}
+        4 if b.len() == 4 => {}
+        11 if b.len() == 8 => {}
+        _ => return hex(b, max),
+    }
+    show(ty, b).chars().take(max).collect()
+}
+
+/// Bytes as "0a ff 10", cut to `max` characters, in one buffer. Byte i starts at character 3 * i.
+fn hex(b: &[u8], max: usize) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let b = &b[..b.len().min(max / 3 + 1)];
+    let mut s = String::with_capacity(b.len() * 3);
+    for (i, &x) in b.iter().enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        s.push(DIGITS[(x >> 4) as usize] as char);
+        s.push(DIGITS[(x & 15) as usize] as char);
+    }
+    s.truncate(max);
+    s
+}
+
+/// The typed text back to bytes. Numbers: decimal or 0x..; binary: hex pairs; multi-string: one string per line.
 pub fn parse(ty: u32, s: &str) -> Option<Vec<u8>> {
     let num = |s: &str| {
         let s = s.trim();
@@ -66,8 +93,7 @@ pub fn parse(ty: u32, s: &str) -> Option<Vec<u8>> {
     let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
     Some(match ty {
         1 | 2 => utf16(&format!("{s}\0")),
-        7 if s.is_empty() => vec![0, 0],
-        7 => utf16(&format!("{}\0\0", s.replace('|', "\0"))),
+        7 => super::multi::bytes(s),
         4 => u32::try_from(num(s)?).ok()?.to_le_bytes().to_vec(),
         11 => num(s)?.to_le_bytes().to_vec(),
         _ => {

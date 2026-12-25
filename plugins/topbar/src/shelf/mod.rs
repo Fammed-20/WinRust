@@ -29,16 +29,16 @@ fn look_ms() -> u64 {
 
 struct State {
     hwnd: HWND,
-    dc: HDC,
-    bmp: HBITMAP,
-    old_bmp: HGDIOBJ,
+    dc: HDC, // belongs to render()
     bits: *mut u32, // the picture's pixels
     w: i32,
     h: i32,
     sig: u64,      // what the kept picture shows (0: none)
+    still: u64,    // the same without the time
     v: f32,        // how far out it is, 0..1
     at: u64,       // when v was last moved
     look: u64,     // when the glass last looked behind itself
+    glass: bool,   // new glass is there, or a step nearer
     drawn: (u8, i32), // the opacity and the place on screen now
     shown: bool,
     font: (HFONT, u32),
@@ -48,7 +48,7 @@ struct State {
 
 thread_local! {
     static ST: RefCell<State> = const { RefCell::new(State {
-        hwnd: null_mut(), dc: null_mut(), bmp: null_mut(), old_bmp: null_mut(), bits: null_mut(), w: 0, h: 0, sig: 0, v: 0.0, at: 0, look: 0, drawn: (0, 0), shown: false, font: (null_mut(), 0), fade: None,
+        hwnd: null_mut(), dc: null_mut(), bits: null_mut(), w: 0, h: 0, sig: 0, still: 0, v: 0.0, at: 0, look: 0, glass: false, drawn: (0, 0), shown: false, font: (null_mut(), 0), fade: None,
     }) };
 }
 
@@ -67,6 +67,11 @@ pub(crate) fn out(v: f32, p: f32, dt: f32, active: bool) -> f32 {
     } else {
         v.min(1.0 - smooth(0.0, 0.12, p))
     }
+}
+
+/// The glass looks behind itself again (`every` 0: only for a change). A new time is no change: it may show seconds.
+fn looks_again(changed: bool, resting: bool, since: u64, every: u64) -> bool {
+    changed || resting && every > 0 && since >= every
 }
 
 /// The typing language as the notch names it: two letters of the dock's label ("ENG" is "EN", "ARA" is "AR"); a label
@@ -97,26 +102,14 @@ pub(crate) unsafe fn under(pt: POINT) -> bool {
     })
 }
 
-/// The apps that run, in the dock's order: their icon and whether the window in front is theirs.
-unsafe fn running() -> Vec<(HICON, bool)> {
-    let fg = GetForegroundWindow();
-    BTNS.with_borrow(|b| {
-        b.iter()
-            .filter(|b| !b.wins.is_empty() && b.mon == 0)
-            .take(MAX_APPS)
-            .map(|b| {
-                let ic = match b.pin {
-                    Some(p) => PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| p.icon)),
-                    None => b.icon,
-                };
-                let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic };
-                (ic, b.wins.contains(&fg))
-            })
-            .collect()
-    })
-}
-
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_PAINT {
+        // its glass came (liquid/capture.rs and gpu.rs ask for a paint then): drawn over it
+        ValidateRect(h, null());
+        ST.with_borrow_mut(|s| s.glass = true);
+        update();
+        return 0;
+    }
     if msg == WM_TIMER {
         if wp == 2 {
             fade_step(); // on its way to new glass
@@ -188,23 +181,27 @@ pub(crate) unsafe fn update() {
     if pct >= 0 {
         words.push((format!("{pct}%"), if pct <= 20 && !ac { rgb(255, 105, 97) } else { quiet }));
     }
-    words.push((time, p_.text));
     let mut hs = std::collections::hash_map::DefaultHasher::new();
     (apps.iter().map(|(i, f)| (*i as isize, *f)).collect::<Vec<_>>(), &words, SCALE.get().to_bits(), p_.accent, p_.text).hash(&mut hs);
     (g.liquid, g.tint, g.clarity, g.round, winrust_common::style::mac_light()).hash(&mut hs);
+    let still = hs.finish();
+    time.hash(&mut hs);
     let sig = hs.finish() | 1;
-    // the glass looks behind itself again when the picture is made anew, and now and then while it rests (not on its
+    words.push((time, p_.text));
+    // the glass looks behind itself again when more than the time changed, and now and then while it rests (not on its
     // way: the dock is still in the picture then)
-    let (fresh, look) = ST.with_borrow(|s| (s.sig != sig, s.sig != 0 && v >= 1.0 && p <= 0.0 && look_ms() > 0 && t.saturating_sub(s.look) >= look_ms()));
-    if fresh || look {
-        if look || ST.with_borrow(|s| s.sig != 0) {
+    let (fresh, look) = ST.with_borrow(|s| (s.sig != sig, s.sig != 0 && looks_again(s.still != still, v >= 1.0 && p <= 0.0, t.saturating_sub(s.look), look_ms())));
+    let glass = ST.with_borrow_mut(|s| std::mem::take(&mut s.glass));
+    if fresh || look || glass {
+        if look {
             liquid::refresh(hwnd);
         }
-        // a look alone (the same icons and words over new glass): the picture on screen goes over to the new one
-        let old = ST.with_borrow(|s| if look && !fresh && s.shown && !s.bits.is_null() { std::slice::from_raw_parts(s.bits, (s.w * s.h) as usize).to_vec() } else { Vec::new() });
+        // new glass alone (the same icons and words over it): the picture on screen goes over to the new one
+        let old = ST.with_borrow(|s| if !fresh && s.shown && !s.bits.is_null() { std::slice::from_raw_parts(s.bits, (s.w * s.h) as usize).to_vec() } else { Vec::new() });
         render(hwnd, &apps, &words, p_.accent, p_.text);
         ST.with_borrow_mut(|s| {
-            (s.sig, s.look, s.fade) = (sig, t, None);
+            s.look = if look || s.sig == 0 { t } else { s.look }; // a new second over the same glass is not a look
+            (s.sig, s.still, s.fade) = (sig, still, None);
             if !old.is_empty() && old.len() == (s.w * s.h) as usize && !s.bits.is_null() {
                 let px = std::slice::from_raw_parts_mut(s.bits, old.len());
                 if px[..] != old[..] && winrust_common::motion::enabled() {
@@ -223,7 +220,7 @@ pub(crate) unsafe fn update() {
         let e = 1.0 - (1.0 - v) * (1.0 - v) * (1.0 - v);
         let y = crate::barmon::top() + crate::barmon::height() - s.h + ((1.0 - e) * s.h as f32 * 0.8) as i32;
         let a = (v * 255.0) as u8;
-        if fresh || look || s.drawn != (a, y) || !s.shown {
+        if fresh || look || glass || s.drawn != (a, y) || !s.shown {
             let dst = POINT { x: crate::barmon::left() + (crate::barmon::width() - s.w) / 2, y };
             let (size, src) = (SIZE { cx: s.w, cy: s.h }, POINT { x: 0, y: 0 });
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: a, AlphaFormat: AC_SRC_ALPHA as u8 };
@@ -235,7 +232,7 @@ pub(crate) unsafe fn update() {
         }
     });
     if v < 1.0 && p <= 0.0 {
-        SetTimer(hwnd, 1, 15, None);
+        winrust_common::frames::next(hwnd, 1);
     } else {
         KillTimer(hwnd, 1);
     }
@@ -266,8 +263,7 @@ unsafe fn fade_step() {
             UpdateLayeredWindow(s.hwnd, null_mut(), null(), &size, s.dc, &src, 0, &blend, ULW_ALPHA);
         }
         if k >= 256 {
-            s.fade = None;
-            KillTimer(s.hwnd, 2);
+            s.fade = None; KillTimer(s.hwnd, 2); // until then the timer goes on: a slow blend needs no more than its 30 ms steps, as the dock's
         }
     });
 }
@@ -284,7 +280,7 @@ pub(crate) unsafe fn retop() {
 
 mod render;
 
-use render::render;
+use render::{render, running};
 #[cfg(test)]
 use render::foot_cover;
 
@@ -303,6 +299,15 @@ mod tests {
         assert!(out(1.0, 0.05, 15.0, true) < 1.0); // the dock stands up: back in
         assert_eq!(out(1.0, 0.12, 15.0, true), 0.0); // and gone before the dock is seen
         assert_eq!(out(1.0, 0.0, 15.0, false), 0.0); // a fullscreen app, or the setting off
+    }
+
+    #[test]
+    fn a_new_second_alone_does_not_copy_the_screen() {
+        assert!(!looks_again(false, true, 1000, 2000)); // only the time changed, the last look is fresh
+        assert!(looks_again(false, true, 2000, 2000)); // the setting's time is up
+        assert!(looks_again(true, false, 0, 2000)); // another app in front: at once
+        assert!(!looks_again(false, false, 9000, 2000)); // on its way: the dock is still in the picture
+        assert!(!looks_again(false, true, 9000, 0)); // the setting: never by itself
     }
 
     #[test]
@@ -337,6 +342,22 @@ mod tests {
         assert!(s.cuts.0 > wifi.1 && s.cuts.0 < s.vol && s.cuts.1 > s.vol + 45 && s.cuts.1 < s.bat.0);
         let none = crate::mac::status_layout(3.0, 45, None);
         assert_eq!((none.bat.0, none.w), (-1, none.vol + 45 + pad)); // no battery: the pill ends after the volume
+        assert_eq!((none.dev_n, none.dev_cut), (0, i32::MAX));
+        let with_devs = crate::mac::status_layout_devs(3.0, 45, Some(66), &[54, 60], [true; 2]);
+        assert_eq!(with_devs.dev_n, 2);
+        assert_eq!(with_devs.devs[0].glyph - (with_devs.pct + 66), pad);
+        assert!(with_devs.dev_cut > with_devs.pct + 66 && with_devs.dev_cut < with_devs.devs[0].glyph);
+        assert_eq!(with_devs.devs[1].glyph - (with_devs.devs[0].pct + 54), pad);
+        assert_eq!(with_devs.w - (with_devs.devs[1].pct + 60), pad);
+        let desk_dev = crate::mac::status_layout_devs(3.0, 45, None, &[54], [true; 2]);
+        assert_eq!((desk_dev.bat.0, desk_dev.dev_n), (-1, 1));
+        assert_eq!(desk_dev.devs[0].glyph - (desk_dev.vol + 45), pad);
+        assert!(desk_dev.dev_cut > desk_dev.vol + 45 && desk_dev.dev_cut < desk_dev.devs[0].glyph);
+        // the language or the network hidden: what is left moves up, and no part of the pill is the network's any more
+        let no_lang = crate::mac::status_layout_devs(3.0, 45, Some(66), &[], [false, true]);
+        assert_eq!((no_lang.lang, no_lang.pill, s.w - no_lang.w), (0, 0, s.pill));
+        let no_net = crate::mac::status_layout_devs(3.0, 45, Some(66), &[], [true, false]);
+        assert_eq!((no_net.vol - no_net.pill, no_net.cuts.0, s.w - no_net.w), (pad, 0, 51 + pad));
     }
 
     #[test]

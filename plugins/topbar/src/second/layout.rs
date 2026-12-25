@@ -64,8 +64,9 @@ pub(super) const BTN_W: i32 = 36; // button width, logical px
 const BTN_GAP: i32 = 2; // gap between buttons, logical px
 
 pub(super) fn clock_w() -> i32 {
-    // Measure under at_monitor's scale. The paint rectangle also leaves a 6 px outer inset.
-    clock_width_for(false) + sc(6)
+    // Measure under at_monitor's scale (kept until a font, the scale or a text changes). The paint rectangle also leaves
+    // a 6 px outer inset.
+    super::clock_width::clock_cell() + sc(6)
 }
 
 pub(super) const CHEV: i32 = -20; // chooses the tray icons of this monitor
@@ -127,6 +128,7 @@ pub(super) fn tray_icon_bounds(client: RECT, side: &Side, slot: usize, size: i32
 pub(crate) unsafe fn tray_icon_rects(index: usize) -> Vec<(HWND, RECT)> {
     bars().into_iter().filter_map(|(window, _)| {
         if IsWindowVisible(window) == 0 { return None; }
+        if crate::mac_dock() { return dock::tray_rect(window, index).map(|r| (window, r)); }
         at_monitor(window, || {
             let (side, shown) = right(window); // a hidden tray shows no icon: no rectangle to light up or click
             let slot = shown.iter().position(|&i| i == index)?;
@@ -182,11 +184,14 @@ pub(super) fn pick(btns: &[Entry], own: Option<isize>, no_start: bool, no_pins: 
     (!no_start).then_some(0).into_iter().chain((0..btns.len()).filter(idle)).chain((0..btns.len()).filter(here)).collect()
 }
 
+pub(super) fn entries() -> Vec<Entry> {
+    BTNS.with_borrow(|b| b.iter().map(|b| Entry { mon: b.mon, pin: b.pin, running: !b.wins.is_empty() }).collect())
+}
+
 /// The BTNS indices this bar shows, Start first (unless hidden).
 pub(super) unsafe fn shown(w: HWND) -> Vec<usize> {
     let own = if crate::opt(crate::Opt::OwnMonitor) != 0 { Some(crate::mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST))) } else { None };
-    let entries: Vec<Entry> = BTNS.with_borrow(|b| b.iter().map(|b| Entry { mon: b.mon, pin: b.pin, running: !b.wins.is_empty() }).collect());
-    pick(&entries, own, crate::opt(crate::Opt::SecondNoStart) != 0, crate::opt(crate::Opt::SecondNoPins) != 0)
+    pick(&entries(), own, crate::opt(crate::Opt::SecondNoStart) != 0, crate::opt(crate::Opt::SecondNoPins) != 0)
 }
 
 /// `row`'s `n` buttons as (x, width) each: none for an empty row.
@@ -241,6 +246,9 @@ pub(super) fn classify(side: &Side, width: i32, x: i32, slots: &[(i32, i32)], li
 
 /// CLOCK, CHEV, TAPP + the icon's place on this bar, a button index (0 = Start) or NONE.
 pub(super) unsafe fn hit(w: HWND, x: i32) -> i32 {
+    if crate::mac_dock() {
+        return dock::hit(w, x);
+    }
     let mut r: RECT = zeroed();
     GetClientRect(w, &mut r);
     let (side, _) = right(w);
