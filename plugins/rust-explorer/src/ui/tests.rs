@@ -164,7 +164,8 @@ mod heading_tests {
             let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON, 0, 0, 800, 500, h, ptr::null_mut(), inst, ptr::null());
             let gl = ImageList_Create(thumb(), thumb(), ILC_COLOR32, 4, 4);
             SendMessageW(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, gl as isize);
-            ST.with_borrow_mut(|st| st.rows = (0..400).map(|i| crate::Row { name: format!("f{i}"), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: (i / 200) as i8 }).collect());
+            ST.with_borrow_mut(|st| st.groups = vec!["Today".into(), "Yesterday".into()]);
+            ST.with_borrow_mut(|st| st.rows = (0..400).map(|i| crate::Row { name: format!("f{i}"), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: i / 200 }).collect());
             let paint = || {
                 let screen = GetDC(ptr::null_mut());
                 let dc = CreateCompatibleDC(screen);
@@ -201,7 +202,7 @@ mod heading_tests {
             assert_eq!(origin(), 0);
             DestroyWindow(h);
             ImageList_Destroy(gl);
-            ST.with_borrow_mut(|st| st.rows.clear());
+            ST.with_borrow_mut(|st| { st.rows.clear(); st.groups.clear(); });
         }
     }
 
@@ -421,5 +422,26 @@ mod link_ext_tests {
         assert_eq!(empty_below_top(28, Some(10), 400), Some(28));
         assert_eq!(empty_below_top(28, Some(400), 400), None);
         assert_eq!(empty_below_top(28, Some(460), 400), None);
+    }
+}
+
+#[cfg(test)]
+mod friendly_date_tests {
+    use super::{Days, date_text, friendly_date, friendly_date_in};
+    #[test]
+    fn a_batch_names_today_and_yesterday_like_one_row_does() {
+        let days = Days { today: "2026-12-24 10:15".into(), yest: "2026-12-23 10:15".into() };
+        assert_eq!(friendly_date_in("2026-12-24 09:48".into(), &days), "Сегодня, 09:48");
+        assert_eq!(friendly_date_in("2026-12-23 21:50".into(), &days), "Вчера, 21:50");
+        assert_eq!(friendly_date_in("2026-12-22 21:50".into(), &days), "2026-12-22 21:50");
+        assert_eq!(friendly_date_in("2026-12-24".into(), &days), "2026-12-24"); // too short for a time: left as is
+        assert_eq!(friendly_date_in(String::new(), &days), "");
+        // no reference days (their conversion failed): every date stays plain
+        let none = Days { today: String::new(), yest: String::new() };
+        assert_eq!(friendly_date_in("2026-12-24 09:48".into(), &none), "2026-12-24 09:48");
+        // an old time reads the same through the single-row path
+        let old = 126_000_000_000_000_000; // a 2000s FILETIME
+        assert_eq!(friendly_date(old), date_text(old));
+        assert_eq!(friendly_date(0), "");
     }
 }

@@ -108,13 +108,32 @@ mod write;
 #[cfg(test)]
 use deflate::{deflate, CHUNK};
 #[cfg(test)]
-use inflate::{inflate};
-pub use read::{list_dir, split_zip, dos_to_filetime, extract, extract_some, extract_some_with};
+use inflate::{copy_match, inflate};
+pub use read::{list_dir, safe_path, split_zip, dos_to_filetime, extract, extract_some, extract_some_with};
 pub use write::{Prepared, prepare, Writer, dos_time};
 #[cfg(test)]
 use write::{set_mtime};
 #[cfg(test)]
-use read::{CP437_HIGH, decode_name, safe_path};
+use read::{CP437_HIGH, decode_name};
+
+/// A name from an archive as Windows can store it: other systems allow `a?.txt`, `foo.` and `nul`.
+fn plain_name(name: &str) -> String {
+    let mut s: String = name.chars().map(|c| if c.is_control() || "<>\"|?*".contains(c) { '_' } else { c }).collect();
+    if s.ends_with(['.', ' ']) {
+        s.pop();
+        s.push('_');
+    }
+    if winrust_common::files::is_device_name(&s) { s.insert(0, '_'); }
+    s
+}
+
+/// Entries that differ only in case, repeat or were renamed to one name must not overwrite each other.
+pub(crate) fn unused(path: std::path::PathBuf) -> std::path::PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(d), Some(n)) if path.is_file() => crate::jobs::free_name(d, &n.to_string_lossy(), false),
+        _ => path,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -168,6 +187,29 @@ mod tests {
         mixed.extend(noise(70_000));
         mixed.extend(sample(100_000, 4));
         round(&mixed);
+    }
+
+    #[test]
+    fn overlapping_matches_repeat_the_last_bytes() {
+        // distances 1..=300 with lengths from 3 to 258, against the copy one byte at a time
+        let start = sample(300, 21);
+        for dist in 1..=start.len() {
+            for len in (3..=258).step_by(5).chain([258]) {
+                let mut want = start.clone();
+                for _ in 0..len {
+                    want.push(want[want.len() - dist]);
+                }
+                let mut got = start.clone();
+                copy_match(&mut got, dist, len);
+                assert_eq!(got, want, "dist {dist}, len {len}");
+            }
+        }
+        let mut runs = vec![];
+        for (period, len) in [(1, 5000), (2, 777), (3, 1000), (4, 259), (7, 3), (100, 10_000), (258, 600)] {
+            runs.extend((0..len).map(|k| (k % period) as u8 ^ period as u8));
+            runs.extend(sample(50, period as u32));
+        }
+        round(&runs);
     }
 
     #[test]
@@ -444,5 +486,23 @@ mod tests {
             inflate(&ours[..], &mut back, &mut |_| true).unwrap();
             println!("BENCH {name} {} B: ours {} B in {:?} (inflate {:?}), zip crate {} B in {:?}", data.len(), ours.len(), t_ours, t.elapsed(), theirs, t_theirs);
         }
+    }
+
+    #[test]
+    fn names_windows_cannot_store_are_unpacked_under_another() {
+        let d = std::env::temp_dir().join(format!("winrust-zipnames-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let mut w = Writer::new(fs::File::create(d.join("o.zip")).unwrap());
+        fs::write(d.join("x"), "x").unwrap();
+        for n in ["NUL", "q?.txt", "q*.txt", "dir./foo.", "aux.h", "ok.txt"] {
+            w.add_prepared(prepare(n.into(), &d.join("x")).unwrap()).unwrap();
+        }
+        w.finish().unwrap();
+        extract(&d.join("o.zip"), &d.join("out"), |_| {}, |_| true).unwrap();
+        for n in ["_NUL", "q_.txt", "q_ (2).txt", "dir_/foo_", "aux.h", "ok.txt"] {
+            assert_eq!(fs::read_to_string(d.join("out").join(n)).unwrap(), "x", "{n}");
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 }

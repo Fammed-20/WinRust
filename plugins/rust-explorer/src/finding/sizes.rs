@@ -106,7 +106,7 @@ pub(crate) fn fill_known_sizes(dir: &Path, rows: &mut [Row]) {
     let Ok(sizes) = sizes().lock() else { return };
     if sizes.is_empty() { return; }
     for r in rows.iter_mut().filter(|r| r.dir && !r.hdr && r.size == SIZE_UNKNOWN) {
-        if let Some(&(then, bytes)) = sizes.get(&dir.join(&r.name)) {
+        if let Some(&(then, bytes)) = sizes.get(&crate::exact::row_path(dir, &r.name)) {
             if then == r.time { r.size = bytes; }
         }
     }
@@ -247,7 +247,7 @@ fn post_size(era: u32, hw: usize, name: &str, time: u64, bytes: u64) {
 }
 
 fn indexed_size(path: &std::path::Path) -> Option<u64> {
-    if winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "IndexSizes").unwrap_or(0) == 0 { return None; }
+    if winrust_common::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "IndexSizes") != Some(1) { return None; }
     if !walkable(path) { return None; }
     lookup_size(path)
 }

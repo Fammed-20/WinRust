@@ -5,6 +5,9 @@ use super::actions::*;
 use super::draw::*;
 
 pub(super) unsafe fn on_lbutton_down(hw: HWND, lp: LPARAM) -> LRESULT {
+    if ST.with_borrow_mut(|slot| slot.as_mut().and_then(|s| s.scroll_hint.take())).is_some() {
+        InvalidateRect(hw, null(), 0);
+    }
     let pt = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
     let (in_top, top_hit) = ST.with_borrow(|slot| {
         slot.as_ref().map_or((false, None), |s| {
@@ -55,12 +58,7 @@ pub(super) unsafe fn on_lbutton_down(hw: HWND, lp: LPARAM) -> LRESULT {
         if let (Some(tool), Some(sel)) = (s.tool, s.sel)
             && sel.contains(pt)
         {
-            s.active_stroke = Some(match tool {
-                Tool::Pen => Stroke::Pen(vec![pt]),
-                Tool::Rect => Stroke::Rect(pt, pt),
-                Tool::Arrow => Stroke::Arrow(pt, pt),
-                Tool::Blur => Stroke::Blur(pt, pt),
-            });
+            s.active_stroke = Some(Stroke::begin(tool, pt));
             need_capture = true;
             return;
         }
@@ -83,6 +81,7 @@ pub(super) unsafe fn on_lbutton_down(hw: HWND, lp: LPARAM) -> LRESULT {
             if let Some(win_r) = ui::window_at(&s.windows, pt) {
                 s.sel = Some(win_r);
                 s.strokes.clear();
+                s.undone.clear();
                 s.tool = None;
                 s.sel_bar_at = Some(Instant::now());
                 start_anim = true;
@@ -93,6 +92,7 @@ pub(super) unsafe fn on_lbutton_down(hw: HWND, lp: LPARAM) -> LRESULT {
         s.sel = Some(Rect::from_corners(pt, pt));
         s.sel_bar_at = None;
         s.strokes.clear();
+        s.undone.clear();
         s.tool = None;
         need_capture = true;
     });
@@ -115,10 +115,7 @@ pub(super) unsafe fn on_mouse_move(hw: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT 
         let bounds = Rect { left: 0, top: 0, right: s.w, bottom: s.h };
         let clamped = (pt.0.clamp(0, s.w), pt.1.clamp(0, s.h));
         if let Some(st) = s.active_stroke.as_mut() {
-            match st {
-                Stroke::Pen(pts) => pts.push(clamped),
-                Stroke::Rect(_, b) | Stroke::Arrow(_, b) | Stroke::Blur(_, b) => *b = clamped,
-            }
+            st.extend(clamped);
             s.cursor = IDC_CROSS;
             changed = true;
             return;
@@ -177,7 +174,7 @@ pub(super) unsafe fn on_mouse_move(hw: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT 
             }
         }
     });
-    SetCursor(LoadCursorW(null_mut(), cursor));
+            set_pointer(cursor);
     if changed {
         InvalidateRect(hw, null(), 0);
     }
@@ -205,6 +202,7 @@ pub(super) unsafe fn on_lbutton_up(hw: HWND) -> LRESULT {
             changed = true;
         }
         if let Some(st) = s.active_stroke.take() {
+            s.undone.clear();
             s.strokes.push(st);
             changed = true;
             return;
