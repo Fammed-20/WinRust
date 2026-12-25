@@ -61,12 +61,12 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 return v; // the month alone: no reminders, no notifications under it
             }
             v.push((rem_add(w), Act::RemAdd));
-            v.extend((0..crate::rem::on_day(pick_day()).len().min(REM_ROWS)).map(|i| (rem_del(w, i as i32), Act::RemDel(i))));
-            if let Some(list) = crate::notif::LIST.lock().unwrap().as_ref().filter(|l| !l.is_empty()) {
+            let page = calendar_page();
+            v.extend((0..page.reminders.len().min(REM_ROWS)).map(|i| (rem_del(w, i as i32), Act::RemDel(i))));
+            if let Some(list) = page.notes.as_ref().filter(|l| !l.is_empty()) {
                 v.push((r(w - 110, NOTE_Y + 6, w - 16, NOTE_Y + 34), Act::NoteClear));
-                v.extend(list.iter().take(crate::notif::ROWS).enumerate().flat_map(|(i, n)| {
-                    let top = NOTE_Y + 40 + 56 * i as i32;
-                    [(r(14, top, w - 14, top + 50), Act::NoteOpen(n.id)), (note_x(w, i as i32), Act::Note(n.id))]
+                v.extend(note_cards(list, w).flat_map(|(n, rect, x)| {
+                    [(rect, Act::NoteOpen(n.id)), (x, Act::Note(n.id))]
                 }));
             }
             v
@@ -74,10 +74,11 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
         Kind::Wifi => {
             let rows = wifi_rows().0;
             let mut v: Vec<_> = rows.iter().enumerate().map(|(i, &(t, b))| (r(12, t, w - 12, b), Act::Net(i))).collect();
-            if let Some(i) = NETS.with_borrow(|n| n.iter().position(|n| n.connected)) {
-                let (t, b) = rows[i];
-                v.push((r(w - 12 - 108, t + 14, w - 24, b - 14), Act::NetOff(i)));
-            }
+            NETS.with_borrow(|n| {
+                for (i, &(t, b)) in rows.iter().enumerate().filter(|(i, _)| n[*i].connected) {
+                    v.push((r(w - 12 - 108, t + 14, w - 24, b - 14), Act::NetOff(i)));
+                }
+            });
             v.push((r(w - 58, 18, w - 16, 42), Act::WifiSwitch));
             if NETS.with_borrow(|n| !n.is_empty()) || WIFI.get() >= 0 {
                 v.push((r(w - 96, 14, w - 64, 46), Act::WifiScan));
@@ -267,6 +268,7 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
 }
 
 pub(super) fn act_at(k: Kind, x: i32, y: i32) -> Option<(RECT, Act)> {
+    if k == Kind::Cal { return calendar_hit(x, y); }
     rects(k).into_iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
 }
 

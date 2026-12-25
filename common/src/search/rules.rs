@@ -1,5 +1,5 @@
 use super::{REQUEST_MAX, sort_paths};
-use std::{fs, io, path::PathBuf};
+use std::{fs, io, path::{Path, PathBuf}};
 
 /// One line of `%APPDATA%\WinRust\search-exclude.txt`. `D:\Builds` hides that folder and everything in it, `W:` the whole
 /// drive; a line without a drive (`node_modules`, `AppData\Local\Temp`) hides files or folders with that name wherever
@@ -13,7 +13,7 @@ pub struct Exclude {
 impl Exclude {
     /// `comps`: a path's names below the drive's root, outermost first, as stored (any case).
     pub fn hides(&self, drive: char, comps: &[&str]) -> bool {
-        let same = |c: &&str, p: &String| c.eq_ignore_ascii_case(p) || (!c.is_ascii() && c.to_lowercase() == *p);
+        let same = |c: &&str, p: &String| c.eq_ignore_ascii_case(p) || (!c.is_ascii() && lower_eq(c, p));
         match self.drive {
             Some(d) => d == drive.to_ascii_uppercase() && comps.len() >= self.parts.len() && comps.iter().zip(&self.parts).all(|(c, p)| same(c, p)),
             None => comps.windows(self.parts.len()).any(|w| w.iter().zip(&self.parts).all(|(c, p)| same(c, p))),
@@ -30,6 +30,16 @@ impl Exclude {
         let rest = self.parts.join("\\");
         self.drive.map_or_else(|| format!("\\{rest}"), |d| format!("{d}:\\{rest}"))
     }
+}
+
+/// `name.to_lowercase() == lower` without building the lowered name: the service asks this for every hit, rule and
+/// window, and a mismatch shows at the first character. `str::to_lowercase` writes a word-final `Σ` as `ς`, which
+/// `char::to_lowercase` does not, so names with a `Σ` take the full path.
+fn lower_eq(name: &str, lower: &str) -> bool {
+    if name.contains('\u{3a3}') {
+        return name.to_lowercase() == lower;
+    }
+    name.chars().flat_map(char::to_lowercase).eq(lower.chars())
 }
 
 pub fn parse_excludes(text: &str) -> Vec<Exclude> {
@@ -101,10 +111,11 @@ pub fn pins_file() -> Option<PathBuf> {
 }
 
 pub fn pins() -> Vec<String> {
-    pins_file()
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
-        .unwrap_or_default()
+    pins_file().and_then(|f| fs::read_to_string(f).ok()).map_or_else(Vec::new, |s| parse_pins(&s))
+}
+
+fn parse_pins(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
 pub fn is_pinned(pins: &[String], path: &str) -> bool {
@@ -113,8 +124,11 @@ pub fn is_pinned(pins: &[String], path: &str) -> bool {
 
 /// Pins `path` or, when it is pinned already, unpins it. Returns whether it is pinned now.
 pub fn toggle_pin(path: &str) -> io::Result<bool> {
-    let f = pins_file().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no APPDATA"))?;
-    let mut v = pins();
+    toggle_pin_at(&pins_file().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no APPDATA"))?, path)
+}
+
+fn toggle_pin_at(f: &Path, path: &str) -> io::Result<bool> {
+    let mut v = parse_pins(&crate::style::read_or_missing(f)?);
     let now = match v.iter().position(|x| x.eq_ignore_ascii_case(path)) {
         Some(i) => {
             v.remove(i);
@@ -125,10 +139,7 @@ pub fn toggle_pin(path: &str) -> io::Result<bool> {
             true
         }
     };
-    if let Some(dir) = f.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(f, v.join("\n"))?;
+    crate::style::write_atomic_bytes(f, v.join("\n").as_bytes())?;
     Ok(now)
 }
 
@@ -172,5 +183,36 @@ mod tests {
             assert_eq!(hidden(&rules, path), rules.iter().any(|r| r.hides('C', &comps)), "{path}");
         }
         assert!(!hidden(&rules, r"relative\.git"));
+    }
+
+    #[test]
+    fn pinning_does_not_overwrite_an_unreadable_file() {
+        let dir = std::env::temp_dir().join(format!("winrust-pins-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let f = dir.join("search-pins.txt");
+        assert!(toggle_pin_at(&f, r"C:\a.txt").unwrap());
+        assert!(toggle_pin_at(&f, r"C:\b.txt").unwrap());
+        assert_eq!(fs::read_to_string(&f).unwrap(), "C:\\a.txt\nC:\\b.txt", "a missing file is created");
+
+        let other = b"\xff\xfeC\0:\0"; // UTF-16
+        fs::write(&f, other).unwrap();
+        let res = toggle_pin_at(&f, r"C:\c.txt");
+        let left = fs::read(&f).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(left, other);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn lazy_lowercase_agrees_with_str_to_lowercase() {
+        let names = ["\u{c4}RGER", "\u{e4}rger", "\u{212a}", "\u{130}stanbul", "\u{3a3}", "O\u{3a3}", "\u{3a3}A", "\u{39f}\u{3a3}\u{39f}", "文档", "Zdj\u{118}cia", ""];
+        for name in names {
+            for other in names.iter().map(|n| n.to_lowercase()).chain(["k".into(), "i\u{307}stanbul".into(), "o\u{3c3}".into(), "o\u{3c2}".into()]) {
+                assert_eq!(lower_eq(name, &other), name.to_lowercase() == other, "{name} vs {other}");
+            }
+        }
+        let rule = &parse_excludes("\u{e4}rger\\zdj\u{119}cia")[0];
+        assert!(rule.hides('C', &["Daten", "\u{c4}RGER", "ZDJ\u{118}CIA", "x.txt"]));
+        assert!(!rule.hides('C', &["\u{c4}RGER", "Zdjecia"]));
     }
 }

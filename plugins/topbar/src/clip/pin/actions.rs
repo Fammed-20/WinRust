@@ -3,7 +3,7 @@ use super::window::{PinState};
 
 pub(crate) unsafe fn global(command: usize) {
     if command == 6 {
-        std::thread::spawn(|| unsafe { paste() });
+        crate::shared::spawn(|| unsafe { paste() });
         return;
     }
     let windows = WINDOWS.lock().unwrap().clone();
@@ -94,7 +94,7 @@ pub(super) unsafe fn zoom(h: HWND, code: usize) {
     let st = &mut *(GetWindowLongPtrW(h, GWLP_USERDATA) as *mut PinState);
     let mut r: RECT = zeroed();
     GetWindowRect(h, &mut r);
-    let (w, height) = (r.right - r.left - 4, r.bottom - r.top - 4);
+    let (w, height) = (r.right - r.left, r.bottom - r.top);
     let (sw, sh) = (st.src_w, st.src_h);
     let ratio = w as f64 / sw as f64;
     let (nw, nh) = match code {
@@ -108,7 +108,7 @@ pub(super) unsafe fn zoom(h: HWND, code: usize) {
             scaled(sw, sh, k.clamp(16.0 / sw.max(sh) as f64, (16384.0 / sw.max(sh) as f64).max(1.0)))
         }
     };
-    SetWindowPos(h, null_mut(), r.left + (w - nw)/2, r.top + (height - nh)/2, nw + 4, nh + 4, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(h, null_mut(), r.left + (w - nw)/2, r.top + (height - nh)/2, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 unsafe fn transform(h: HWND, op: usize) {
@@ -137,6 +137,8 @@ unsafe fn transform(h: HWND, op: usize) {
 pub(super) unsafe fn menu(h: HWND) {
     let menu = CreatePopupMenu();
     let thumb = (*(GetWindowLongPtrW(h, GWLP_USERDATA) as *const PinState)).full.is_some();
+    AppendMenuW(menu, MF_STRING, 17, wide(t!("Аннотации\tSpace", "Annotate\tSpace", zh: "标注\tSpace", tw: "標註\tSpace", ja: "注釈\tSpace", pt: "Anotar\tSpace", cs: "Anotovat\tSpace", es: "Anotar\tSpace", de: "Markieren\tSpace", fr: "Annoter\tSpace", tr: "Açıklama ekle\tSpace", ko: "주석 달기\tSpace", uk: "Анотувати\tSpace")).as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
     let lines = [
         t!("Копировать", "Copy image", ja: "画像をコピー", pt: "Copiar imagem", zh: "复制图片", cs: "Kopírovat obrázek", es: "Copiar imagen", de: "Bild kopieren", fr: "Copier l’image", tr: "Görüntüyü kopyala", tw: "複製圖片", ko: "이미지 복사"),
         t!("Сохранить как…", "Save as…", ja: "名前を付けて保存…", pt: "Salvar como…", zh: "另存为…", cs: "Uložit jako…", es: "Guardar como…", de: "Speichern unter…", fr: "Enregistrer sous…", tr: "Farklı kaydet…", tw: "另存新檔…", ko: "다른 이름으로 저장…"),
@@ -158,6 +160,7 @@ pub(super) unsafe fn menu(h: HWND) {
             AppendMenuW(menu, MF_STRING, 15, wide(t!("Плотнее", "Increase opacity", ja: "不透明度を上げる", pt: "Aumentar opacidade", zh: "提高不透明度", cs: "Zvýšit neprůhlednost", es: "Aumentar opacidad", de: "Deckkraft erhöhen", fr: "Augmenter l’opacité", tr: "Opaklığı artır", tw: "提高不透明度", ko: "불투명도 높이기")).as_ptr());
         }
         if matches!(n, 2 | 6 | 10 | 12) { AppendMenuW(menu, MF_SEPARATOR, 0, null()); }
+        if n == 10 { frame::option(menu, 16); }
         AppendMenuW(menu, MF_STRING, n + 1, wide(label).as_ptr());
     }
     let mut p: POINT = zeroed();
@@ -165,8 +168,13 @@ pub(super) unsafe fn menu(h: HWND) {
     SetForegroundWindow(h);
     let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, null()) as usize;
     DestroyMenu(menu);
+    command(h, id);
+}
+
+pub(super) unsafe fn command(h: HWND, id: usize) {
     if GetWindowLongPtrW(h, GWLP_USERDATA) == 0 { return; }
     match id {
+        17 => super::edit::begin(h),
         1 => {
             let copy = CopyImage((*(GetWindowLongPtrW(h, GWLP_USERDATA) as *const PinState)).bmp, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
             if !copy.is_null() && crate::copy_bitmap(copy) { crate::shot::success(""); }
@@ -185,6 +193,7 @@ pub(super) unsafe fn menu(h: HWND) {
             PostMessageW(crate::BAR.load(Relaxed) as HWND, crate::SNIP, 10, 0);
         }
         13 => { DestroyWindow(h); }
+        16 => frame::toggle(h),
         _ => {}
     }
 }

@@ -3,6 +3,7 @@ use crate::*;
 pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if m == winrust_common::style::msg() {
         winrust_common::style::reload();
+        SetWindowTextW(h, wide(launcher_title()).as_ptr());
         apply_style(h);
         InvalidateRect(h, null(), 0);
         return 0;
@@ -29,8 +30,12 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
             0
         }
         WM_ACTIVATE => {
+            // Losing the activation for a moment must not close the card at once: its own `fg::force` dance and a
+            // window taking the foreground back right after the card appeared both deactivate it for a few
+            // milliseconds, and the foreground comes back on its own. Re-check after a delay and close only then, if
+            // the card is still open and still not in front (#1829).
             if (wp & 0xffff) as u32 == WA_INACTIVE && st(|s| s.ta > 0.0 && !s.busy && !matches!(s.purge, Some(Purge::Scanning(_) | Purge::Working(_)))) {
-                hide(h);
+                SetTimer(h, T_DEACTIVATE, 200, None);
             }
             0
         }
@@ -47,6 +52,14 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
                     InvalidateRect(h, null(), 0);
                 }
                 T_SHORTCUTS => reload_hotkeys(h),
+                T_DEACTIVATE => {
+                    KillTimer(h, T_DEACTIVATE);
+                    // a dialog or a purge in progress holds the card open, exactly as at the WM_ACTIVATE that scheduled this
+                    let (blocked, ta) = st(|s| (s.busy || matches!(s.purge, Some(Purge::Scanning(_) | Purge::Working(_))), s.ta));
+                    if !blocked && close_after_deactivate(IsWindowVisible(h) != 0, ta, GetForegroundWindow() == h) {
+                        hide(h);
+                    }
+                }
                 _ => {}
             }
             0
@@ -73,6 +86,7 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
             set_purge(h, Some(p));
             0
         }
+        WM_KEYDOWN | WM_SYSKEYDOWN if copy_path_key(wp as u32) => 0,
         WM_KEYDOWN => {
             // A held Enter must not open another prompt or retry a cancelled launch.
             if wp == VK_RETURN as usize && lp & (1 << 30) != 0 && st(|s| s.run) { return 0; }
@@ -123,32 +137,52 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
                     if st(|s| s.rename.is_some()) { end_rename(h, None) } else { hide(h) }
                 }
                 VK_RETURN => {
-                    if st(|s| s.rename.is_some()) { finish_rename(h) } else { open(h, ctrl) }
+                    if st(|s| s.rename.is_some()) { finish_rename(h) } else if let Some(ctrl) = st(|s| s.press_enter(ctrl, Instant::now())) { open(h, ctrl) }
                 }
                 VK_DOWN => move_sel(1),
                 VK_UP => move_sel(-1),
                 VK_NEXT => move_sel(MAX_ROWS as isize),
                 VK_PRIOR => move_sel(-(MAX_ROWS as isize)),
-                VK_BACK => backspace(h, ctrl),
-                // shortcut: no partial selection: copy/cut take the whole field (#289)
-                0x41 if ctrl => {
-                    st(|s| s.all = !s.text.is_empty());
-                    InvalidateRect(h, null(), 0);
-                }
-                VK_DELETE if st(|s| s.all) => backspace(h, false),
-                0x43 if ctrl => set_clip(&st(|s| String::from_utf16_lossy(&s.text))),
-                0x58 if ctrl => {
-                    set_clip(&st(|s| String::from_utf16_lossy(&std::mem::take(&mut s.text))));
+                key @ (VK_BACK | VK_DELETE) => {
+                    st(|s| s.erase(key == VK_DELETE, ctrl));
                     text_changed(h);
                 }
+                0x41 if ctrl => {
+                    st(|s| s.reset_edit(true));
+                    ime_follow(h);
+                    InvalidateRect(h, null(), 0);
+                }
+                0x43 | 0x58 if ctrl => {
+                    let part = st(|s| s.selected());
+                    if !part.is_empty() && try_copy(h, &part) && wp == 0x58 {
+                        st(|s| s.replace_edit(&[]));
+                        text_changed(h);
+                    }
+                }
                 0x56 if ctrl => {
-                    st(|s| s.pending_input = None);
-                    get_clip().lines().next().unwrap_or("").encode_utf16().for_each(|c| on_char(h, c));
+                    let text = get_clip();
+                    let line: Vec<_> = text.lines().next().unwrap_or("").encode_utf16().collect();
+                    if !line.is_empty() && st(|s| s.replace_edit(&line)) { text_changed(h); }
+                }
+                k @ (VK_LEFT | VK_RIGHT | VK_HOME | VK_END) => {
+                    st(|s| s.navigate(k, GetKeyState(VK_SHIFT as i32) < 0, ctrl));
+                    ime_follow(h);
+                    InvalidateRect(h, null(), 0);
                 }
                 VK_TAB if st(|s| s.run) => {
                     // completes the input with the selected row (a folder row ends in \, so its entries show next)
                     if let Some(r) = st(|s| s.results.get(s.sel).cloned()) {
-                        st(|s| (s.text, s.caret) = (r.encode_utf16().collect(), true));
+                        st(|s| { s.text = r.encode_utf16().collect(); s.reset_edit(false); });
+                        text_changed(h);
+                    }
+                }
+                VK_TAB if !ctrl && st(|s| s.rename.is_none()) => {
+                    let count = st(|s| completion(&String::from_utf16_lossy(&s.text)));
+                    if count > 0 {
+                        st(|s| {
+                            s.text.extend(std::iter::repeat_n(b')' as u16, count));
+                            s.reset_edit(false);
+                        });
                         text_changed(h);
                     }
                 }
@@ -163,21 +197,21 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
         WM_PROGRAMS => {
             let names = PROGRAMS.lock().unwrap().take();
             if let Some(names) = names {
-                let update = st(|s| {
-                    s.programs = names;
-                    // Never move a selection or change the command under an open menu.
-                    s.run && s.ta > 0.0 && s.menu.is_none() && s.sel == 0 && !s.all && !s.text.is_empty()
-                });
-                if update { text_changed(h); }
+                st(|s| s.programs = names);
+                suggest_again(h);
             }
             0
         }
+        WM_FOLDER => { folder_read(h); 0 }
+        WM_GONE => { drop_gone(h); 0 }
         WM_RESULTS => {
             let a = ANSWER.lock().unwrap().take();
             // drop answers to queries the user has typed past, or that arrive after the card closed
             if let Some((seq, res)) = a {
                 if seq == QUERY_SEQ.load(std::sync::atomic::Ordering::SeqCst) && st(|s| s.ta > 0.0 && s.rename.is_none()) {
+                    let enter = st(|s| s.waiting_enter(Instant::now()));
                     apply_results(h, res);
+                    if let Some(ctrl) = enter { open(h, ctrl) }
                 }
             }
             0
