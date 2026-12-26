@@ -89,6 +89,14 @@ pub(crate) unsafe fn clear_below_rows(list: HWND, dc: HDC, cr: RECT, count: isiz
     }
 }
 
+/// The name a details row shows for `name`: of a search hit, which is an absolute path, only the file name.
+pub(crate) fn row_title(name: &str, drives: bool) -> String {
+    if drives { return drive_text(name, 0); }
+    let p = Path::new(name);
+    let file = if p.is_absolute() { p.file_name().map(|n| n.to_string_lossy()) } else { None };
+    crate::shown_name(file.as_deref().unwrap_or(name), false)
+}
+
 /// Width of the usage bar in This PC's "Free space" column.
 pub(crate) const USAGE_W: i32 = 110;
 
@@ -185,6 +193,8 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                     } else {
                         t!("Ничего не найдено", "Nothing found", ar: "لم يتم العثور على شيء", ja: "何も見つかりません", pt: "Nada encontrado", zh: "未找到任何内容", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Bir şey bulunamadı", tw: "找不到任何項目", ko: "검색 결과가 없습니다", uk: "Нічого не знайдено")
                     }
+                } else if ST.with(|c| c.try_borrow().is_ok_and(|s| crate::is_network(&s.dir))) {
+                    t!("Компьютеры не найдены. Возможно, сетевое обнаружение выключено", "No computers found. Network discovery may be turned off", ar: "لم يتم العثور على أجهزة كمبيوتر. قد يكون اكتشاف الشبكة متوقفًا", ja: "コンピューターが見つかりません。ネットワーク探索が無効になっている可能性があります", pt: "Nenhum computador encontrado. A descoberta de rede pode estar desativada", zh: "未找到计算机。网络发现可能已关闭", cs: "Nebyly nalezeny žádné počítače. Zjišťování sítě může být vypnuté", es: "No se encontraron equipos. Es posible que la detección de redes esté desactivada", de: "Keine Computer gefunden. Die Netzwerkerkennung ist möglicherweise ausgeschaltet", fr: "Aucun ordinateur trouvé. La découverte de réseau est peut-être désactivée", tr: "Bilgisayar bulunamadı. Ağ bulma kapalı olabilir", tw: "找不到電腦。網路探索可能已關閉", ko: "컴퓨터를 찾을 수 없습니다. 네트워크 검색이 꺼져 있을 수 있습니다", uk: "Комп'ютери не знайдено. Можливо, мережеве виявлення вимкнено")
                 } else {
                     t!("Эта папка пуста", "This folder is empty", ar: "هذا المجلد فارغ", ja: "このフォルダーは空です", pt: "Esta pasta está vazia", zh: "此文件夹为空", es: "Esta carpeta está vacía", de: "Dieser Ordner ist leer", fr: "Ce dossier est vide", tr: "Bu klasör boş", tw: "此資料夾是空的", ko: "이 폴더는 비어 있습니다", uk: "Ця тека порожня")
                 };
@@ -212,7 +222,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let clip = if hdr || !clipcue::any() { clipcue::NONE } else { clipcue::state(&ST.with_borrow(|st| st.dir.join(&name))) };
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
-            let right = columns_right(cr.right);
+            let right = fitted::rows_right(list, cr.right);
             let base = listbg();
             let row_bg = zebra::stripe_bg(base, winrust_common::style::style().light(), zebra::on(), i, hdr);
             let row_r = rc(0, r.top, cr.right, r.bottom);
@@ -247,12 +257,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let (f_name, f_det) = list_fonts();
             SetBkMode(dc, TRANSPARENT as i32);
             let of = SelectObject(dc, f_name as HFONT);
-            let p = Path::new(&name);
-            let hit_of_search = p.is_absolute(); // search hits are absolute paths: the name column shows only the file name
-            let shown = if drives { drive_text(&name, 0) } else {
-                let raw = if hit_of_search { p.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned()) } else { name.clone() };
-                crate::shown_name(&raw, false)
-            };
+            let shown = row_title(&name, drives);
             if EDIT_ROW.get() == i as isize {
                 let er = EDIT_RECT.get();
                 let frame = rc(er.left - sc(5), er.top - sc(3), er.right + sc(5), er.bottom + sc(3));

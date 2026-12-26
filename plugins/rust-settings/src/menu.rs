@@ -1,6 +1,6 @@
 //! The right-click menu (#300): the COM extensions programs add to it, each of which Windows skips when its CLSID is listed
-//! under "Shell Extensions\Blocked". Only the HKCU list is written, so turning a row back on undoes it completely.
-//! Uninstall removes both WinRust markers (src/install/tools/apps.rs).
+//! under "Shell Extensions\Blocked". The Both mode keeps a separate per-user preference.
+//! Uninstall clears the preferences and both WinRust markers (src/install/tools/apps.rs).
 //! shortcut: only COM handlers (7-Zip, antivirus, cloud drives...), not the plain "shell\verb" entries; add them if asked.
 
 mod detail;
