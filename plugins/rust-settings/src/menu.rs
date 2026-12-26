@@ -1,6 +1,6 @@
 //! The right-click menu (#300): the COM extensions programs add to it, each of which Windows skips when its CLSID is listed
 //! under "Shell Extensions\Blocked". Only the HKCU list is written, so turning a row back on undoes it completely.
-//! Our entries carry the data "WinRust": uninstalling rust-settings removes exactly those (src/install/tools.rs).
+//! Uninstall removes both WinRust markers (src/install/tools/apps.rs).
 //! shortcut: only COM handlers (7-Zip, antivirus, cloud drives...), not the plain "shell\verb" entries; add them if asked.
 
 mod detail;
@@ -10,7 +10,8 @@ mod ui;
 
 use crate::sys;
 use std::{cell::RefCell, collections::HashMap};
-use windows_sys::Win32::{Foundation::ERROR_SUCCESS, System::Registry::*};
+use windows_sys::Win32::System::Registry::*;
+pub use winrust_common::menu_mode::Mode;
 
 pub use detail::Detail;
 pub(crate) use ui::{click, click_detail};
@@ -101,7 +102,7 @@ pub struct Entry {
     /// Shown under the name: the program it belongs to and what it does, when known.
     pub subtitle: String,
     pub clsid: String,
-    pub on: bool,
+    pub mode: Mode,
     pub details: Vec<Detail>,
 }
 
@@ -133,21 +134,42 @@ pub fn entries() -> Vec<Entry> {
             subtitle: detail::subtitle(&facts),
             details: detail::details(&facts),
             clsid: clsid.clone(),
-            on: !blocked(HKEY_CURRENT_USER, &clsid),
+            mode: Mode::read(&clsid),
         }
     }).collect();
     out.sort_by_key(|e| e.name.to_lowercase());
     out
 }
 
-pub fn set(clsid: &str, on: bool) {
+pub fn mode_label(mode: Mode) -> &'static str {
+    use winrust_common::t;
+    match mode {
+        Mode::Both => t!("Оба", "Both", ar: "كلاهما", ja: "両方", pt: "Ambos", zh: "两者", cs: "Obě", es: "Ambos", de: "Beide", fr: "Les deux", tr: "Her ikisi", tw: "兩者", ko: "둘 다", uk: "Обидва"),
+        Mode::Quick => "rust-explorer",
+        Mode::Windows => t!("Полное меню Windows", "Full Windows menu", ar: "قائمة Windows الكاملة", ja: "Windows のフルメニュー", pt: "Menu completo do Windows", zh: "完整 Windows 菜单", es: "Menú completo de Windows", de: "Vollständiges Windows-Menü", fr: "Menu Windows complet", tr: "Tam Windows menüsü", tw: "完整 Windows 功能表", ko: "전체 Windows 메뉴", uk: "Повне меню Windows"),
+        Mode::Off => t!("Выключено", "Off", ar: "إيقاف", ja: "オフ", pt: "Desativado", zh: "关闭", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉", ko: "꺼짐", uk: "Вимкнено"),
+    }
+}
+
+pub fn choose(hwnd: windows_sys::Win32::Foundation::HWND, clsid: &str, mode: Mode, mut pt: windows_sys::Win32::Foundation::POINT) {
+    use windows_sys::Win32::{Graphics::Gdi::ClientToScreen, UI::WindowsAndMessaging::*};
+    let modes = [Mode::Quick, Mode::Windows, Mode::Both, Mode::Off];
     unsafe {
-        if on {
-            RegDeleteKeyValueW(HKEY_CURRENT_USER, sys::wide(BLOCKED).as_ptr(), sys::wide(clsid).as_ptr());
-        } else {
-            let data = sys::wide("WinRust");
-            let rc = RegSetKeyValueW(HKEY_CURRENT_USER, sys::wide(BLOCKED).as_ptr(), sys::wide(clsid).as_ptr(), REG_SZ, data.as_ptr() as _, (data.len() * 2) as u32);
-            debug_assert_eq!(rc, ERROR_SUCCESS);
+        let popup = CreatePopupMenu();
+        if popup.is_null() { return; }
+        for (i, item) in modes.iter().enumerate() {
+            let flags = if mode == *item { MF_CHECKED } else { MF_STRING };
+            AppendMenuW(popup, flags, i + 1, sys::wide(mode_label(*item)).as_ptr());
+        }
+        ClientToScreen(hwnd, &mut pt);
+        winrust_common::style::menus();
+        let id = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, std::ptr::null());
+        DestroyMenu(popup);
+        let Some(&next) = modes.get((id as usize).wrapping_sub(1)) else { return };
+        if next == mode { return; }
+        if let Err(rc) = next.write(clsid) {
+            let err = std::io::Error::from_raw_os_error(rc as i32);
+            MessageBoxW(hwnd, sys::wide(&err.to_string()).as_ptr(), sys::wide("WinRust").as_ptr(), MB_ICONERROR);
         }
     }
 }

@@ -186,9 +186,10 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 let result = sh::menu_msg(m, wp, lp);
                 sh::strip_system_zip(windows::Win32::UI::WindowsAndMessaging::HMENU(wp as _));
                 if menu::themed_shell_active() { menu::init_shell_popup(wp as HMENU); }
+                else { sh::quick::style_submenu(wp as HMENU); }
                 result.unwrap_or_else(|| DefWindowProcW(h, m, wp, lp))
             }
-            WM_MENUCHAR if menu::themed_shell_active() => sh::menu_msg(m, wp, lp).filter(|&r| r != 0)
+            WM_MENUCHAR if menu::themed_shell_active() || sh::quick::active() => sh::menu_msg(m, wp, lp).filter(|&r| r != 0)
                 .or_else(|| menu::menu_char(lp as HMENU, wp as u16))
                 .unwrap_or_else(|| DefWindowProcW(h, m, wp, lp)),
             WM_DRAWITEM | WM_MEASUREITEM => sh::menu_msg(m, wp, lp)

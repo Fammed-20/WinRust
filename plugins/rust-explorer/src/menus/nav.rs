@@ -48,8 +48,9 @@ fn quick_nav_menu(h: HWND, path: &Path, pinned: bool, onedrive: Option<(u32, &st
             add(MENU_PROPERTIES, "\u{E946}", properties_label());
         }
         menu::sep(m);
+        let extensions = sh::quick::selection(h, m, &[path.to_owned()]);
         add(MENU_MORE, "\u{E712}", more_label());
-        menu::track_at(h, m, Some(at)) as u32
+        extensions.track(h, m, Some(at)) as u32
     }
 }
 

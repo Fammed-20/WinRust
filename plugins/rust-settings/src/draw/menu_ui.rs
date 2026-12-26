@@ -4,12 +4,15 @@
 use super::cache::program_icon;
 use super::*;
 
-/// The label, subtitle and expand arrow of a right-click menu handler; its switch is drawn by the caller.
+/// The label, subtitle and expand arrow of a right-click menu handler; and the destination picker.
 pub(crate) fn menu_row(ink: &mut Ink, e: &menu::Entry, r: RECT, inner: RECT, t: &Theme, p: &dyn Fn(i32) -> i32) {
+    let color = if e.mode == menu::Mode::Off { t.dim } else { t.accent };
+    ink.body(13.0, menu::mode_label(e.mode), RECT { left: inner.right - p(206), right: inner.right - p(22), ..inner }, color, DT_RIGHT);
+    ink.icon(12.0, "\u{E70D}", RECT { left: inner.right - p(20), ..inner }, color, DT_CENTER);
     let open = menu::is_open(&e.clsid);
-    let lr = RECT { right: inner.right - p(78), ..inner };
+    let lr = RECT { right: inner.right - p(236), ..inner };
     row_label(ink, &e.name, Some(&e.subtitle), r, lr, t.fg, t.dim, p);
-    let arrow = RECT { left: inner.right - p(74), right: inner.right - p(50), ..inner };
+    let arrow = RECT { left: inner.right - p(232), right: inner.right - p(208), ..inner };
     ink.icon(13.0, if open { "\u{E70D}" } else { "\u{E76C}" }, arrow, if open { t.accent } else { t.dim }, DT_CENTER);
 }
 

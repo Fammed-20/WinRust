@@ -179,6 +179,12 @@ impl Drop for Popup {
 /// Called after the Shell's WM_INITMENUPOPUP so it can finish the menu before we restyle its ordinary rows.
 pub unsafe fn init_shell_popup(m: HMENU) {
     if m.is_null() || m != SHELL_ROOT.get() { return; }
+    style_rows(m);
+}
+
+/// Share the WinRust row painter with ordinary commands supplied by quick-menu
+/// extensions. Never replace an extension's own draw callbacks or private data.
+pub(crate) unsafe fn style_rows(m: HMENU) {
     for pos in 0..GetMenuItemCount(m).max(0) as u32 {
         let mut mi = MENUITEMINFOW {
             cbSize: size_of::<MENUITEMINFOW>() as u32,
@@ -283,6 +289,39 @@ unsafe fn bitmap_info(bitmap: HBITMAP) -> Option<BITMAP> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_rows_match_builtin_height_and_keep_their_commands() {
+        unsafe {
+            let m = CreatePopupMenu();
+            let sub = CreatePopupMenu();
+            item(m, 1, "", "Refresh", false);
+            assert_ne!(AppendMenuW(m, MF_POPUP, sub as usize, crate::w("Archive").as_ptr()), 0);
+            style_rows(m);
+            let measure = |menu, pos| {
+                let mut info = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_DATA, ..Default::default() };
+                assert_ne!(GetMenuItemInfoW(menu, pos, 1, &mut info), 0);
+                let mut row = MEASUREITEMSTRUCT { CtlType: ODT_MENU, itemData: info.dwItemData, ..Default::default() };
+                assert!(message(ptr::null_mut(), WM_MEASUREITEM, &mut row as *mut _ as LPARAM));
+                row.itemHeight
+            };
+            assert_ne!(AppendMenuW(sub, MF_STRING, 0x4001, crate::w("&Extract\tCtrl+E").as_ptr()), 0);
+            style_rows(sub);
+            style_rows(sub);
+            assert_eq!(ITEMS.with_borrow(Vec::len), 3);
+            for scale in [1.0, 1.5, 2.0] {
+                with_popup_scale(Some(scale), || {
+                    assert_eq!(measure(m, 0), measure(m, 1));
+                    assert_eq!(measure(m, 0), measure(sub, 0));
+                });
+            }
+            assert_eq!(GetSubMenu(m, 1), sub);
+            assert_eq!(GetMenuItemID(sub, 0), 0x4001);
+            assert_eq!(menu_char(sub, b'e' as u16), Some((MNC_EXECUTE << 16) as isize));
+            DestroyMenu(m);
+            ITEMS.with_borrow_mut(Vec::clear);
+        }
+    }
 
     #[test]
     fn secondary_popup_measures_rows_at_its_own_scale() {

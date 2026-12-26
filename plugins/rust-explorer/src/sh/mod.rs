@@ -12,6 +12,7 @@ mod clip;
 mod later;
 #[allow(clippy::duplicate_mod)]
 mod menu_util;
+pub(crate) mod quick;
 #[allow(clippy::duplicate_mod)]
 mod menu;
 mod bg_menu;

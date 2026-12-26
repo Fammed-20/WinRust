@@ -105,8 +105,9 @@ pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shor
         reuse(MENU_CALC_SIZE, "\u{E9D9}");
         reuse(MENU_CHECKSUM, "\u{E928}");
         add(MENU_PROPERTIES, "\u{E946}", properties_label());
+        let extensions = sh::quick::selection(h, m, paths);
         add(MENU_MORE, "\u{E712}", more_label());
-        (menu::track_at(h, m, at) as u32, share_entries)
+        (extensions.track(h, m, at) as u32, share_entries)
     }
 }
 

@@ -185,8 +185,8 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
                     }
                 }
             }
-            Some(Act::Menu(clsid, on)) => {
-                menu::set(&clsid, on);
+            Some(Act::Menu(clsid, mode)) => {
+                menu::choose(hwnd, &clsid, mode, POINT { x, y });
                 refresh_page(hwnd);
             }
             Some(Act::MenuToggle(clsid)) => {

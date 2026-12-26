@@ -31,6 +31,7 @@ impl Drop for MenuMessagesGuard {
 /// Clones the COM interface out of TLS before invoking it so nested Shell callbacks cannot re-enter RefCell.
 pub fn menu_msg(m: u32, wp: usize, lp: isize) -> Option<isize> {
     let handled = if matches!(m, crate::WM_DRAWITEM | crate::WM_MEASUREITEM) { 1 } else { 0 };
+    if let Some(result) = super::quick::message(m, wp, lp) { return Some(result); }
     let active = MENU_MESSAGES.with_borrow(|c| c.clone())?;
     unsafe {
         match active {

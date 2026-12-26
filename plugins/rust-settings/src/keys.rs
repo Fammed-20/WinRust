@@ -98,6 +98,11 @@ pub(super) unsafe fn press(hwnd: HWND, k: VIRTUAL_KEY) -> bool {
         });
         let Some((i, part, dial, r)) = at else { return false };
         let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let x = APP.with_borrow(|a| {
+            if k == VK_SPACE && !a.home && matches!(a.pages.get(a.page).and_then(|p| p.rows.get(i)), Some(Row::Menu(_))) {
+                r.right - 36 * a.dpi / 96
+            } else { x }
+        });
         match (k, dial, part) {
             (VK_LEFT | VK_RIGHT, Some(dial), _) => {
                 if let Some(v) = dial.level() {

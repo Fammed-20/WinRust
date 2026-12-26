@@ -98,7 +98,7 @@ mod tests {
             name: format!("m{i}"),
             subtitle: String::new(),
             clsid: format!("{{{i:08X}-0000-0000-0000-000000000000}}"),
-            on: true,
+            mode: menu::Mode::Windows,
             details: vec![],
         });
         let mut rows: Vec<Row> = (0..30).map(entry).collect();

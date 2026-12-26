@@ -52,6 +52,7 @@ pub mod quiet;
 #[cfg(feature = "radios")]
 pub mod radios;
 pub mod reg;
+pub mod menu_mode;
 pub mod content;
 pub mod extract;
 pub mod scrollbar;

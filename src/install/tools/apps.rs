@@ -25,9 +25,11 @@ pub(crate) fn st_uninstall() -> Result<(), String> {
     // what the night-light switch left for the user: its autostart value and its setting
     let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "WinRustNightLight", "/f"]);
     let _ = run("reg", &["delete", r"HKCU\Software\WinRust\NightLight", "/f"]);
+    let _ = run("reg", &["delete", r"HKCU\Software\WinRust\MenuBoth", "/f"]);
     // right-click menu entries turned off in Settings (data "WinRust") come back; the user's own blocks stay
     let blocked = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked";
-    if let Ok(list) = out("reg", &["query", blocked, "/f", "WinRust", "/d", "/e"]) {
+    for marker in ["WinRust", "WinRust:Quick"] {
+        let Ok(list) = out("reg", &["query", blocked, "/f", marker, "/d", "/e"]) else { continue };
         for id in list.lines().filter_map(|l| l.split_whitespace().next()).filter(|id| id.starts_with('{')) {
             let _ = run("reg", &["delete", blocked, "/v", id, "/f"]);
         }
