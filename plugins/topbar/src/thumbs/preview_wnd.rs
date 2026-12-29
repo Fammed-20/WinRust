@@ -46,9 +46,14 @@ pub(crate) unsafe fn show_preview_pinned(btn: i32, cx: i32) -> bool {
     show_preview_inner(btn, cx, true, wins, per)
 }
 
+// Classic previews have one button for all windows, so their mapping is empty.
+fn preview_pairs(btn: i32, wins: Vec<HWND>, per: Vec<i32>) -> Vec<(HWND, i32)> {
+    wins.into_iter().zip(per.into_iter().chain(std::iter::repeat(btn))).collect()
+}
+
 unsafe fn show_preview_inner(btn: i32, cx: i32, pinned: bool, wins: Vec<HWND>, per: Vec<i32>) -> bool {
     // every card must stay mapped to its own button while dead windows drop and the seen order re-sorts them
-    let mut pairs: Vec<(HWND, i32)> = wins.into_iter().zip(per).collect();
+    let mut pairs = preview_pairs(btn, wins, per);
     pairs.retain(|(w, _)| IsWindow(*w) != 0);
     crate::buttons::in_seen_order_pairs(&mut pairs);
     let (wins, per): (Vec<HWND>, Vec<i32>) = pairs.into_iter().unzip();
@@ -287,4 +292,12 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
+}
+
+#[test]
+fn classic_and_split_previews_keep_every_window_with_its_button() {
+    let [a, b, c] = [1, 2, 3].map(|i| i as HWND);
+    assert_eq!(preview_pairs(4, vec![a], vec![]), [(a, 4)]);
+    assert_eq!(preview_pairs(4, vec![a, b, c], vec![]), [(a, 4), (b, 4), (c, 4)]);
+    assert_eq!(preview_pairs(4, vec![a, b, c], vec![3, 4, 5]), [(a, 3), (b, 4), (c, 5)]);
 }
