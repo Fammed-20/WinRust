@@ -1,6 +1,9 @@
 //! Remember the last Alt+Tab handoff and the order before Show desktop. A minimized source can sink to the
 //! bottom of the Z-order before the next Alt+Tab.
 use super::*;
+use std::sync::atomic::AtomicUsize;
+
+static TOGGLING: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static DESKTOP: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
@@ -19,7 +22,7 @@ pub(super) fn card_for(mut w: HWND, cards: &[HWND]) -> Option<HWND> {
 }
 
 pub(super) fn remember(from: HWND, to: HWND) {
-    DESKTOP.take();
+    restored(to);
     let from = SW.with_borrow(|(cards, _)| card_for(from, cards));
     LAST.set(from.filter(|&w| w != to).map(|w| (w, to)));
 }
@@ -29,27 +32,42 @@ pub(super) unsafe fn live_order(windows: &[HWND], front: HWND) -> Vec<HWND> {
     order(&wins, front)
 }
 
-// Run on the bar thread, before the worker can change the Z-order. A second
-// press with everything minimized restores the windows and drops the snapshot.
-pub(crate) unsafe fn before_desktop() {
+// Snapshot on the bar thread. While the worker is minimizing windows, Windows
+// may briefly give focus to each of them in turn. None is a user selection.
+pub(crate) unsafe fn show_desktop() {
+    use winrust_common::desktop;
     let windows = alt_tab_windows();
     let fg = GetForegroundWindow();
     let front = card_for(fg, &windows).unwrap_or(fg);
-    let cards = if windows.iter().any(|&w| IsIconic(w) == 0) { live_order(&windows, front) } else { Vec::new() };
-    DESKTOP.set(cards);
+    if windows.iter().any(|&w| IsIconic(w) == 0) {
+        let mut cards = live_order(&windows, front);
+        apply_desktop(&mut cards, front);
+        DESKTOP.set(cards);
+    }
+    TOGGLING.fetch_add(1, Relaxed);
+    if !crate::shared::spawn(|| {
+        if desktop::primary_only() { desktop::toggle_primary_report(); } else { desktop::toggle_report(); }
+        TOGGLING.fetch_sub(1, Relaxed);
+    }) {
+        TOGGLING.fetch_sub(1, Relaxed);
+        DESKTOP.take();
+    }
 }
 
-// Sort the live, monitor-filtered list only. Esc keeps the snapshot for a retry.
-// With the desktop in front there is no active card to skip on the first Tab.
-pub(super) fn apply_desktop(cards: &mut [HWND], front: HWND) -> bool {
-    if cards.contains(&front) {
-        DESKTOP.take();
-        return false;
-    }
-    DESKTOP.with_borrow(|saved| {
+pub(super) unsafe fn apply_desktop(cards: &mut [HWND], front: HWND) -> bool {
+    let transient = TOGGLING.load(Relaxed) != 0 || IsIconic(front) != 0;
+    desktop_order(cards, front, transient)
+}
+
+// Windows already brought back keep their live order. The remaining minimized
+// cards follow in their original order, even after another Win+D or Alt+Tab.
+fn desktop_order(cards: &mut [HWND], front: HWND, transient: bool) -> bool {
+    DESKTOP.with_borrow_mut(|saved| {
         if saved.is_empty() || !cards.iter().any(|w| saved.contains(w)) { return false; }
-        cards.sort_by_cached_key(|w| saved.iter().position(|s| s == w).unwrap_or(usize::MAX));
-        true
+        let active = cards.contains(&front) && !(transient && saved.contains(&front));
+        if active { saved.retain(|&w| w != front); }
+        cards.sort_by_cached_key(|w| saved.iter().position(|s| s == w));
+        !active
     })
 }
 
@@ -67,14 +85,12 @@ pub(crate) fn foreground(w: HWND) {
     }
 }
 
-// Restoring a saved window by hand also ends Show desktop, even if the user
-// minimizes it again before opening Alt+Tab.
 pub(crate) fn restored(w: HWND) {
-    if DESKTOP.with_borrow(|saved| saved.contains(&w)) { DESKTOP.take(); }
+    DESKTOP.with_borrow_mut(|saved| saved.retain(|&card| card != w));
 }
 
 pub(crate) fn forget(w: HWND) {
-    DESKTOP.with_borrow_mut(|saved| saved.retain(|&card| card != w));
+    restored(w);
     if LAST.get().is_some_and(|(from, to)| from == w || to == w) {
         LAST.set(None);
     }
@@ -85,30 +101,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn desktop_keeps_filtered_order_until_an_app_is_active() {
-        let [a, b, c, new] = [1, 2, 3, 4].map(|i| i as HWND);
+    fn temporary_focus_during_minimize_does_not_replace_the_active_card() {
+        let [a, b, c] = [1, 2, 3].map(|i| i as HWND);
         DESKTOP.set(vec![a, b, c]);
         let mut cards = [c, b, a];
-        assert!(apply_desktop(&mut cards, null_mut()));
+        assert!(desktop_order(&mut cards, c, true));
         assert_eq!(cards, [a, b, c]);
-        let mut filtered = [new, c, a];
-        assert!(apply_desktop(&mut filtered, null_mut()));
-        assert_eq!(filtered, [a, c, new]);
+        let mut filtered = [c, a];
+        assert!(desktop_order(&mut filtered, null_mut(), false));
+        assert_eq!(filtered, [a, c]);
         forget(a);
-        assert!(apply_desktop(&mut cards, null_mut()));
-        assert_eq!(cards, [b, c, a]);
-        assert!(!apply_desktop(&mut cards, b));
-        assert!(!apply_desktop(&mut cards, null_mut()));
+        assert!(desktop_order(&mut cards, null_mut(), false));
+        assert_eq!(DESKTOP.take(), [b, c]);
     }
 
     #[test]
-    fn restoring_a_saved_window_ends_the_desktop_order() {
-        let [a, b, other] = [1, 2, 3].map(|i| i as HWND);
-        DESKTOP.set(vec![a, b]);
-        restored(other);
-        assert!(apply_desktop(&mut [b, a], null_mut()));
+    fn win_d_then_two_alt_tabs_selects_the_first_then_second_original_card() {
+        let [a, b, c] = [1, 2, 3].map(|i| i as HWND);
+        DESKTOP.set(vec![a, b, c]);
+        let mut cards = [c, b, a];
+        assert!(desktop_order(&mut cards, null_mut(), false));
+        assert_eq!(cards, [a, b, c]);
+        SW.set((cards.to_vec(), 0));
+        remember(null_mut(), cards[0]);
+        restored(a); // Windows may report the restore after the handoff
+        let mut next = [a, c, b];
+        assert!(!desktop_order(&mut next, a, false));
+        assert_eq!(next, [a, b, c]);
+        SW.take();
+        DESKTOP.take();
+    }
+
+    #[test]
+    fn switching_back_keeps_the_other_minimized_windows_in_order() {
+        let [a, b, c, d] = [1, 2, 3, 4].map(|i| i as HWND);
+        DESKTOP.set(vec![a, b, c, d]);
         restored(b);
-        assert!(!apply_desktop(&mut [b, a], null_mut()));
+        let mut cards = [b, d, c, a];
+        assert!(!desktop_order(&mut cards, b, false));
+        assert_eq!(cards, [b, a, c, d]);
+        restored(c);
+        let mut cards = [c, b, d, a];
+        assert!(!desktop_order(&mut cards, c, false));
+        assert_eq!(cards, [c, b, a, d]);
+        DESKTOP.take();
     }
 
     // Hidden native windows model a disabled owner and its modal popup without taking focus.
